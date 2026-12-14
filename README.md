@@ -22,6 +22,3 @@ Vendor-confidential. Keep this repo **private**.
 4. `docker compose up -d --build` (needs the external `proxy` network).
 5. Copy `license-server-backup/` to `/opt/stacks/aam-license-backup/`, then `docker compose up -d`.
 6. Nginx + SSL: see `docs/AAM_LicenseServer_Setup_Guide.docx`, section 05.
-
-## Known gap
-`AAM_ExportMaster.bas` (Mod #20) is not in this repo yet — add it from your PC.
