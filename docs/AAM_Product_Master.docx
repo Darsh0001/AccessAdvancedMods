@@ -1,0 +1,306 @@
+AccessAdvancedMods (AAM) Product Master & Vision — v1.6
+
+**AccessAdvancedMods**
+
+**(AAM)**
+
+Product Master & Vision
+
+*The complete product: purpose, business model, tiers, benefits, and how to implement it*
+
+Master Reference • v1.6 • Confidential
+
+*Companion to the AAM Architecture, Strategy ****&**** Build Guide (technical reference)*
+
+| **01** | **Executive Summary*** What AAM is, in one page* |
+| --- | --- |
+
+**AccessAdvancedMods (AAM) is a professional, modular VBA framework that upgrades any Microsoft Access application into a secure, reliable, licensable, AI-capable product — without rebuilding it.**
+
+Microsoft Access remains one of the most widely deployed business database tools in the world, yet most Access applications are built without encryption, structured error handling, environment validation, audit trails, or any licensing model. They are powerful but fragile, and they are almost impossible to monetise as a real software product.
+
+AAM closes that gap. It is a library of 23 independently deployable mods, sitting on a small shared foundation, that drop into an existing Access database and add exactly the capabilities a professional product needs. Every setting lives in a single encrypted configuration table; a central Bootstrap orchestrator starts everything in the right order; and a single encrypted license payload decides which features a given client may use.
+
+| **The commercial idea in one sentence **Build the framework once, then sell it to many Access-using clients at four cumulative price tiers — and upgrade any client from one tier to the next by rewriting a single encrypted value, with no code redeployment. |
+| --- |
+
+| **02** | **Why AAM Is Being Created*** The problem, and the opportunity it opens* |
+| --- | --- |
+
+## The problem with typical Access applications
+
+- **No security — **credentials and API keys sit in plain text in tables or code; anyone with the file can read them.
+
+- **No error visibility — **failures happen silently or crash the user; there is no central log to diagnose support tickets.
+
+- **No environment safety — **a missing reference, a full disk, or a broken network path produces a cryptic crash on the client’s machine.
+
+- **No audit or recovery — **no record of who changed what; a bad edit or a corrupt file means lost work.
+
+- **No way to monetise — **without a licensing mechanism, an Access solution is a one-off project, not a product you can sell repeatedly and upgrade.
+
+## The opportunity
+
+Every one of those gaps is a feature someone will pay for. By packaging the solutions as a reusable, tier-licensed SDK, the same engineering effort is sold many times over. AAM turns a category of fragile, un-sellable internal tools into a platform that can be deployed, licensed, supported, and upgraded like commercial software — while staying inside the Access environment the client already runs.
+
+| **03** | **What the Product Is*** The shape of the framework* |
+| --- | --- |
+
+AAM is delivered as VBA module files (.bas) imported into an Access database. There is no external runtime to install. The framework is organised in six capability layers, built bottom-up:
+
+| **Capability layer** | **What it provides** |
+| --- | --- |
+| Foundation | Encryption (Vault), startup orchestration (Bootstrap), error logging, environment validation, backup, version control. |
+| Security | License enforcement, access control / login gatekeeping, full audit trail. |
+| Reliability | Data validation, duplicate prevention, server heartbeat, maintenance lock, telemetry. |
+| Intelligence | Fast indexed search, email, export, scheduled reporting. |
+| AI Layer | Multi-provider AI engine with failover, and schema-aware context building. |
+| UX / Output | Theming, preferences, notifications, and an admin control panel. |
+
+Three design choices make this work as a product rather than a pile of utilities:
+
+- **One configuration table — **every mod stores its settings as Key/Value pairs in AAM_tbl_FrameworkConfig. No registry, no scattered tables. Sensitive values are encrypted in place with authenticated AES-256, keyed per deployment.
+
+- **A central Bootstrap orchestrator — **one routine runs on startup, validates the environment, resolves the license tier, and initialises each enabled, licensed mod in dependency order.
+
+- **A single signed license payload — **one encrypted, HMAC-signed value decides the client’s tier. Changing it changes what the product does, instantly, with no new build; a tampered tier is rejected.
+
+| **Deeper technical detail **The full architecture — table schemas, encryption algorithm, startup sequence, coding standards, and the production gotchas — lives in the companion AAM Architecture, Strategy & Build Guide. This document is the product and business view. |
+| --- |
+
+| **Security at a glance **Secrets (API keys, credentials, the license) are sealed with authenticated AES-256, keyed uniquely per deployment, so one client’s data is never exposed by another’s. The license is HMAC-signed and a tampered tier is rejected. Honest scope: protection at rest and against casual tampering is strong; for unforgeable licensing and provider-key secrecy at scale, higher tiers use a server-side check and a server key-proxy rather than trusting the local file alone. |
+| --- |
+
+| **04** | **The Business Model*** How AAM creates and captures value* |
+| --- | --- |
+
+## How revenue is generated
+
+- **Tiered licensing — **four cumulative tiers (Core, Professional, Business, Enterprise). A client buys the tier that matches their needs; each tier unlocks the mods below it plus its own.
+
+- **A la carte add-ons — **individual mods (e.g. Query Profiler, Search Index, extra AI providers, white-label theming) can be sold on top of any base tier.
+
+- **Upgrades with zero redeployment — **moving a client up a tier is a single encrypted-payload rewrite to their config table. No new build, no reinstall — which makes upselling almost frictionless.
+
+- **Recurring maintenance — **Business and Enterprise capabilities (heartbeat, telemetry, AI usage) lend themselves to an annual maintenance or subscription component.
+
+## Why the margins are strong
+
+The framework is engineered once and is environment-portable (late binding, no registry, single config table), so the marginal cost of each new deployment is low. Because every mod degrades gracefully when disabled, one codebase ships to every client regardless of tier — you maintain a single product, not four. The encrypted-payload model means tier enforcement and upgrades cost almost nothing to administer.
+
+| **Suggested pricing structure (to be finalised)** Pricing is a business decision to set per market, but the natural structure is: Core — entry price (or bundled free with a build engagement) to establish the platform in the account. Professional / Business — the primary revenue tiers, priced per deployment or per seat band. Enterprise — premium tier carrying the AI capability and the highest support level. Add-ons — priced individually; AI provider usage may be passed through or marked up. |
+| --- |
+
+| **05** | **The Tier Model*** Who each tier is for, and the outcome it delivers* |
+| --- | --- |
+
+| **Tier** | **Best fit client** | **What it delivers** | **Business outcome for the client** |
+| --- | --- | --- | --- |
+| **1 — Core** | Small internal tools; single team | Encryption, error logging, environment checks, automatic backups, version control. | The app stops being fragile: secrets are protected, failures are diagnosable, data is recoverable. |
+| **2 — Professional** | Multi-user business apps | Everything in Core plus login control, license enforcement, full audit trail, validation, theming, preferences, notifications. | The app becomes safe for multiple users and accountable: who did what is logged, access is controlled, the UI feels finished. |
+| **3 — Business** | Operations-critical apps | Everything in Pro plus server heartbeat, maintenance lock, telemetry, duplicate prevention, fast search, email, export, scheduled reports. | The app runs like an operational system: clean data, fast retrieval, automated communication and reporting, remote health visibility. |
+| **4 — Enterprise** | Clients wanting AI + scale | Everything in Business plus the multi-provider AI engine, schema-aware AI context, field mapping, rate limiting, session logging, and an admin control panel. | The app gains AI assistance with cost guards and full administration — a differentiated, modern product. |
+
+| **Cumulative by design **Each tier contains everything below it. A client never loses a capability by being on a lower tier — they simply have fewer unlocked. This is what makes a tier upgrade a pure unlock rather than a migration. |
+| --- |
+
+| **06** | **Module Catalog*** Every mod, its purpose, and the client benefit* |
+| --- | --- |
+
+## Tier 1 — Core (Foundation)
+
+| **Mod** | **Purpose** | **Client benefit** |
+| --- | --- | --- |
+| AAM Types | Shared data-structure definitions used across all mods. | Invisible plumbing; keeps the framework consistent and stable. |
+| AAM Bootstrap | Startup orchestrator: validates, licenses, and initialises every mod in order. | The app starts predictably and only runs what the client is licensed for. |
+| Vault | Encryption engine for all keys, credentials, and the license. | Sensitive data is never stored in the clear. |
+| Global Error Logger | Central, structured error and event log with severity levels. | Support can diagnose any issue from one place instead of guessing. |
+| Dependency Doctor | Eight environment checks at startup (version, references, disk, paths, locks). | Problems are caught and explained before they crash the user. |
+| Auto-Backup | Scheduled backups with retention. | A bad edit or corrupt file is recoverable; no lost work. |
+| Mod-Version Control | Tracks and surfaces version/update information. | Clients know they are current and can be guided through updates. |
+
+## Tier 2 — Professional (Security & UX)
+
+| **Mod** | **Purpose** | **Client benefit** |
+| --- | --- | --- |
+| Access Gatekeeper | Username/password login with PBKDF2-HMAC-SHA256 hashing, RAM-only session tokens, configurable lockout, and role-based user accounts. | Only authorised people use the app; credentials are cryptographically protected and sessions are controlled. |
+| License Lock | Enforces the licensed tier, with an offline grace period. | Protects your revenue; tolerates brief connectivity loss. |
+| Audit Trail | Before/after change logging in a dedicated table. | Full accountability for compliance and dispute resolution. |
+| Validation Engine | Configurable data-entry rules. | Bad data is rejected at the source. |
+| Aesthetic Engine | Theming with preview and rollback. | A professional, on-brand look. |
+| Mod-Preferences | Per-user preference storage and import/export. | Each user keeps their own setup; easy to migrate. |
+| Notify-Me | In-app notifications with priority and dismissal tracking. | Users see what matters without external tools. |
+
+## Tier 3 — Business (Reliability & Output)
+
+| **Mod** | **Purpose** | **Client benefit** |
+| --- | --- | --- |
+| Silent Heartbeat | Background health and license ping. | You get remote visibility that the deployment is alive and licensed. |
+| Maintenance Lock | Controlled downtime with a user-facing countdown. | Maintenance happens cleanly, without confusing users. |
+| Telemetry Webhook | Queues and sends usage/error telemetry with retry. | Data-driven support and product decisions. |
+| Duplicate Shield | Fuzzy duplicate detection with a review queue. | Cleaner records; fewer costly duplicates. |
+| Omni-Search | Global keyword search across registered tables/fields. | Users find records instantly from one search box. |
+| Email Engine | Asynchronous email send queue with attachments, per-item results, and a choice of transport (direct SMTP or the user’s own Outlook profile). | Reliable outbound email without blocking the app — and no SMTP credentials to hand over when Outlook is already configured. |
+| Export Master | Saved, reusable export profiles. | One-click consistent exports. |
+| Report Automator | Scheduled reports with a dry-run preview. | Reports arrive automatically; no manual runs. |
+
+## Tier 4 — Enterprise (AI & Administration)
+
+| **Mod** | **Purpose** | **Client benefit** |
+| --- | --- | --- |
+| Multi-Provider AI Engine | AI calls with provider failover and a token-budget guard. | Modern AI features with cost control and no single-vendor risk. |
+| AI Context Builder | Schema-aware context (field labels, rules) for better prompts. | AI answers that actually understand the client’s data. |
+| Field Mapper | Metadata registry of tables/fields incl. PII flags. | Powers smarter AI and human-readable audit logs. |
+| Rate Limiter | Per-user call limits in front of AI and email. | Prevents runaway loops and budget blowouts. |
+| Session Logger | Login/logout, forms used, session duration. | Support diagnostics and compliance reporting. |
+| Mod Manager UI | Admin control panel for all mods and config. | Non-developers can administer the product safely. |
+
+| **07** | **Who Benefits, and How*** The end user and the developer* |
+| --- | --- |
+
+## Benefit for the end user (the client and their staff)
+
+- Their data and credentials are protected by encryption.
+
+- The app is reliable: environment problems are caught early, failures are logged, and backups make work recoverable.
+
+- Multi-user use is safe and accountable through access control and audit trails.
+
+- They get modern capabilities — fast search, automated email and reports, and optional AI assistance — inside the tool they already use.
+
+- Upgrades are instant unlocks, not disruptive reinstalls.
+
+## Benefit for the developer (you)
+
+- Build once, sell many: one engineered codebase serves every client and every tier.
+
+- Frictionless upsell: tier upgrades and add-ons are an encrypted-value change, not a project.
+
+- Low support cost: the Error Logger, Dependency Doctor, telemetry, and heartbeat make diagnosing and monitoring deployments straightforward.
+
+- A real product asset: a licensable SDK with recurring-revenue potential, not a series of one-off builds.
+
+- Maintainable: a single config table, strict naming, and a build/verification discipline keep the framework stable as it grows.
+
+| **08** | **Build Status ****&**** Roadmap*** Where the product is today* |
+| --- | --- |
+
+The framework is built mod-by-mod, each one tested and production-verified before the next begins. Current state:
+
+| **Component** | **Status** |
+| --- | --- |
+| **AAM Types — v1.1** | Production-verified |
+| **AAM Crypto — v1.1** | Production-verified |
+| **Vault — v1.7** | Production-verified |
+| **Bootstrap — v1.5** | Production-verified |
+| **Global Error Logger — v1.1** | Production-verified |
+| **Dependency Doctor — v1.0** | Production-verified |
+| **Auto-Backup — v1.0** | Production-verified |
+| **Mod-Version Control — v1.0** | Production-verified |
+| **License Lock — v1.0** | Production-verified |
+| **Access Gatekeeper — v1.0** | Production-verified |
+| **Audit Trail — v1.0** | Production-verified |
+| **Validation Engine — v1.0** | Production-verified (build-order gap resolved; see Architecture Guide 10.6) |
+| **Aesthetic Engine — v1.0** | Production-verified |
+| **Mod-Preferences — v1.0** | Production-verified (rebuilt once to fix a namespace/error-handling defect) |
+| **Notify-Me — v1.0** | Production-verified |
+| **Silent Heartbeat — v1.0** | Production-verified |
+| **Maintenance Lock — v1.0** | Production-verified |
+| **Telemetry Webhook — v1.0** | Production-verified |
+| **Duplicate Shield — v1.0** | Production-verified |
+| **Omni-Search — v1.0** | Production-verified |
+| Mod 19 (Email Engine) | Built and production-verified (v1.2) |
+| Mods 20–23 (Export Master → AI Engine) | Planned, in build order |
+
+**Next up: **Export Master (#20) is next in build order with no outstanding blockers. Export Master and Email Engine compose directly: Export Master produces the file, AAM_Email_Enqueue delivers it as an attachment — which is also the dependency Report Automator (#21) relies on. Two Auto-Backup scheduling items are parked for a dedicated session (see the Architecture Guide, Section 10.5).
+
+| **09** | **User Guide*** Operating AAM once it is installed* |
+| --- | --- |
+
+## Roles
+
+- **Deploying developer — **imports the modules, sets the license, enables the right mods, and ships the database.
+
+- **Administrator — **manages mods and settings day-to-day (ultimately through the Mod Manager UI at Tier 4).
+
+- **End user — **simply uses the application; AAM works invisibly underneath.
+
+## Everyday administrator actions (Immediate Window today; Mod Manager UI later)
+
+| **Goal** | **How** |
+| --- | --- |
+| See all settings | AAM_DebugConfig |
+| Review recent errors/events | AAM_ErrLog_DebugDump 30 |
+| Check the environment health | ?AAM_DepDoctor_GetReport() |
+| Turn a mod on/off | AAM_Bootstrap_SetModEnabled “GATEKEEPER”, True |
+| Confirm the licensed tier | ?AAM_Bootstrap_GetLicensedTier() |
+| Store/replace a secret (e.g. API key) | AAM_StoreSecret “AI_ENGINE”, “API_KEY”, “sk-…” |
+| Clear old log entries | ?AAM_ErrLog_PurgeOld(90) |
+
+| **Graceful by default **If a mod is disabled or above the client’s tier, calling its features returns a friendly ‘not available in your plan’ result rather than an error. You can safely ship the full framework to every client. |
+| --- |
+
+| **10** | **How to Implement It*** Installing AAM into an Access application* |
+| --- | --- |
+
+Prerequisites: Microsoft Access (ACE/Jet engine), VBA enabled, DAO available. No external runtime is required.
+
+## Step-by-step
+
+- **Import the modules in order. **In the VBA editor, import AAM_Types.bas first, then Vault, Bootstrap, Error Logger, Dependency Doctor, and any further mods — each in dependency order.
+
+- **Compile. **Debug > Compile to confirm a clean build, then save.
+
+- **Wire up startup. **Create an AutoExec macro with a single RunCode action calling AAM_Bootstrap_Run(), or call it from your startup form’s Form_Open. It never needs to change again.
+
+| *’** AutoExec -**>** RunCode:* AAM_Bootstrap_Run() |
+| --- |
+
+- **Set the client’s license. **Store the license payload as an encrypted secret. Bootstrap decrypts and reads it on every startup.
+
+| AAM_StoreSecret “LICENSE”, “PAYLOAD”, _ “TIER=2│EXPIRES=2026-12-31│CLIENT=ACME_CORP│SIG=XXXXX” |
+| --- |
+
+- **Enable the mods for that tier. **Toggle the IS_ENABLED flag for each mod the client should have. Tier gating still applies automatically.
+
+| AAM_Bootstrap_SetModEnabled “GATEKEEPER”, True AAM_Bootstrap_SetModEnabled “AUDIT_TRAIL”, True |
+| --- |
+
+- **Verify. **Run the orchestrator and confirm a clean startup and environment.
+
+| AAM_Bootstrap_Run AAM_ErrLog_DebugDump 30 ?AAM_DepDoctor_GetReport() |
+| --- |
+
+- **Deploy. **Ship the database (typically a split front-end / back-end). On a brand-new machine, drop the two framework tables before first run so they rebuild cleanly, then open the app.
+
+| **Upgrading a client later** To move a client to a higher tier, rewrite their license payload and enable the new mods — no rebuild: AAM_StoreSecret “LICENSE”, “PAYLOAD”, _ “TIER=3│EXPIRES=2027-12-31│CLIENT=ACME_CORP│SIG=YYYYY” AAM_Bootstrap_SetModEnabled “OMNI_SEARCH”, True |
+| --- |
+
+| **A** | **Appendix — Quick Reference*** The essentials on one page* |
+| --- | --- |
+
+## Config table
+
+**AAM_tbl_FrameworkConfig** — every setting as ModName / ConfigKey / ConfigValue (Memo) / IsEncrypted, plus a ConfigID key and a LastModified timestamp. The single source of truth; sensitive values sealed with authenticated AES-256 and the license HMAC-signed.
+
+## License payload format (decrypted)
+
+| TIER=2│EXPIRES=2099-12-31│CLIENT=ACME_CORP│SIG=XXXXX |
+| --- |
+
+Stored encrypted under ModName=LICENSE, ConfigKey=PAYLOAD. Missing or expired ⇒ defaults to Tier 1.
+
+## Key entry points
+
+| **Call** | **Does** |
+| --- | --- |
+| AAM_Bootstrap_Run() | The single startup entry point. |
+| AAM_StoreSecret / AAM_RetrieveSecret | Encrypt-and-store / read-and-decrypt a secret. |
+| AAM_Bootstrap_GetConfig / _WriteConfig | Read/write a setting (cache-synced). |
+| AAM_Bootstrap_SetModEnabled | Turn a mod on or off. |
+| AAM_DepDoctor_GetReport() | Environment health report. |
+| AAM_ErrLog_DebugDump | Recent errors and events. |
+
+*End of Document*
+
+Confidential Page

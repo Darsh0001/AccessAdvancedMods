@@ -1,0 +1,7 @@
+.env
+*.db
+data/
+backups/
+rclone/
+rclone.conf
+__pycache__/

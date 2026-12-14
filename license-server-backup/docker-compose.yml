@@ -1,0 +1,18 @@
+services:
+  aam-license-backup:
+    image: rclone/rclone:latest
+    container_name: aam-license-backup
+    restart: unless-stopped
+    environment:
+      - TZ=America/New_York
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >
+        apk add --no-cache sqlite tzdata >/dev/null &&
+        echo '15 2 * * * /bin/sh /scripts/backup.sh >> /backups/backup.log 2>&1' > /etc/crontabs/root &&
+        crond -f -l 8
+    volumes:
+      - /opt/stacks/aam-license/data:/data
+      - /opt/stacks/aam-license-backup/backups:/backups
+      - /opt/stacks/aam-license-backup/backup.sh:/scripts/backup.sh:ro
+      - /opt/stacks/aam-license-backup/rclone:/config/rclone

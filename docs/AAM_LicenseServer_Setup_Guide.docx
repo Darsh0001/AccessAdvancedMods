@@ -1,0 +1,364 @@
+AccessAdvancedMods  |  License Server Setup Guide		v1.0  |  June 2026
+
+**AccessAdvancedMods**
+
+License Server Setup Guide
+
+| **Document** | AAM License Server — Full Setup Guide |
+| --- | --- |
+| **Version** | 1.0 |
+| **Stack** | Python 3.12 · FastAPI · SQLite · Docker · Nginx |
+| **Target** | VPS with Docker (e.g. license.serverreach.com) |
+| **Audience** | Vendor / deploying developer only — DO NOT share with clients |
+| **Date** | June 2026 |
+
+| **⚠  WARNING** This document is VENDOR CONFIDENTIAL. It contains the signing pepper and endpoint design. Never share with clients. |
+| --- |
+
+# **01  Architecture Overview**
+
+The license server is a lightweight Docker container running a FastAPI application backed by a SQLite database. It lives at license.serverreach.com behind your existing nginx reverse proxy, exactly like your other containers.
+
+| **Client Access DB** LICENSE_LOCK mod | **→** | **license.serverreach.com** FastAPI container | **→** | **clients.db** SQLite license store |
+| --- | --- | --- | --- | --- |
+
+Flow: LICENSE_LOCK sends GET /validate?client=TESTCO&ts=<nonce> → server looks up the client, checks active status, calls the same AAM_LicenseGen_Make logic in Python → returns a signed payload → client verifies HMAC and caches as LAST_ONLINE.
+
+| **ℹ  NOTE** Revocation is instant: flip is_active = 0 in clients.db. The client gets a non-200 response, falls through to grace check, and is blocked after 72 hours offline. |
+| --- |
+
+# **02  Folder Structure**
+
+Create this folder structure on your VPS. All files live under /opt/aam-license/.
+
+| /opt/aam-license/ |
+| --- |
+| ├── app/ |
+| │   ├── main.py          ← FastAPI application |
+| │   ├── crypto.py        ← HMAC-SHA256 signer (matches VBA pepper) |
+| │   ├── database.py      ← SQLite helpers |
+| │   └── config.py        ← Environment / secrets |
+| ├── data/ |
+| │   └── clients.db       ← Created automatically on first run |
+| ├── Dockerfile |
+| ├── docker-compose.yml |
+| └── requirements.txt |
+
+# **03  Application Files**
+
+## **3.1  requirements.txt**
+
+| fastapi==0.111.0 |
+| --- |
+| uvicorn[standard]==0.30.1 |
+| python-dotenv==1.0.1 |
+
+## **3.2  config.py**
+
+Store the pepper and a request-signing secret as environment variables — never hardcode them in the app.
+
+| # app/config.py |
+| --- |
+| import os |
+| from dotenv import load_dotenv |
+|  |
+| load_dotenv() |
+|  |
+| # MUST match VAULT_LICENSE_PEPPER in AAM_Vault.bas and AAM_LicenseGen.bas |
+| LICENSE_PEPPER = os.getenv("LICENSE_PEPPER", "AAM$L1c3nse#Authority::v4") |
+|  |
+| # Simple bearer token to restrict access to the endpoint |
+| API_TOKEN      = os.getenv("API_TOKEN", "change-this-token") |
+
+| **✖  CRITICAL** Change LICENSE_PEPPER to your own secret value BEFORE your first real client deployment. It must be identical in config.py, AAM_Vault.bas, and AAM_LicenseGen.bas. |
+| --- |
+
+## **3.3  crypto.py**
+
+Replicates the VBA HMAC-SHA256 + Base64 logic in Python.
+
+| # app/crypto.py |
+| --- |
+| import hmac, hashlib, base64 |
+| from config import LICENSE_PEPPER |
+|  |
+| def mint_payload(tier: int, expires: str, client: str) -> str: |
+| """ |
+| Builds a signed payload identical to AAM_LicenseGen_Make in VBA. |
+| Output: TIER=2│EXPIRES=2030-01-01│CLIENT=ACME│SIG=<base64> |
+| """ |
+| unsigned = f"TIER={tier}│EXPIRES={expires}│CLIENT={client}" |
+| tag = hmac.new( |
+| LICENSE_PEPPER.encode('utf-8'), |
+| unsigned.encode('utf-8'), |
+| hashlib.sha256 |
+| ).digest() |
+| sig = base64.b64encode(tag).decode('ascii') |
+| return f"{unsigned}│SIG={sig}" |
+
+## **3.4  database.py**
+
+SQLite helper — creates the clients table on first run.
+
+| # app/database.py |
+| --- |
+| import sqlite3, os |
+|  |
+| DB_PATH = os.getenv("DB_PATH", "/data/clients.db") |
+|  |
+| def get_conn(): |
+| conn = sqlite3.connect(DB_PATH) |
+| conn.row_factory = sqlite3.Row |
+| return conn |
+|  |
+| def init_db(): |
+| with get_conn() as conn: |
+| conn.execute(''' |
+| CREATE TABLE IF NOT EXISTS clients ( |
+| id          INTEGER PRIMARY KEY AUTOINCREMENT, |
+| client_id   TEXT    NOT NULL UNIQUE, |
+| tier        INTEGER NOT NULL DEFAULT 1, |
+| expires     TEXT    NOT NULL, |
+| is_active   INTEGER NOT NULL DEFAULT 1, |
+| note        TEXT |
+| ) |
+| ''') |
+| conn.commit() |
+|  |
+| def get_client(client_id: str): |
+| with get_conn() as conn: |
+| row = conn.execute( |
+| 'SELECT * FROM clients WHERE client_id = ?', (client_id,) |
+| ).fetchone() |
+| return row |
+
+## **3.5  main.py**
+
+The FastAPI application. One endpoint: GET /validate.
+
+| # app/main.py |
+| --- |
+| from fastapi import FastAPI, Request, HTTPException, Depends |
+| from fastapi.responses import PlainTextResponse |
+| from contextlib import asynccontextmanager |
+| import database, crypto |
+| from config import API_TOKEN |
+|  |
+| @asynccontextmanager |
+| async def lifespan(app: FastAPI): |
+| database.init_db()       # create table if not exists |
+| yield |
+|  |
+| app = FastAPI(lifespan=lifespan) |
+|  |
+| def verify_token(request: Request): |
+| token = request.headers.get("X-API-Token", "") |
+| if token != API_TOKEN: |
+| raise HTTPException(status_code=403, detail="Forbidden") |
+|  |
+| @app.get('/validate', response_class=PlainTextResponse) |
+| def validate(client: str, ts: str = '', token=Depends(verify_token)): |
+| """ |
+| Called by AAM_LicenseLock with ?client=<CLIENT_ID>&ts=<nonce>. |
+| Returns the signed payload as plain text, or 403/404. |
+| """ |
+| row = database.get_client(client) |
+| if row is None: |
+| raise HTTPException(status_code=404, detail='Client not found') |
+| if not row['is_active']: |
+| raise HTTPException(status_code=403, detail='License revoked') |
+| payload = crypto.mint_payload(row['tier'], row['expires'], row['client_id']) |
+| return payload |
+|  |
+| @app.get('/health') |
+| def health(): |
+| return {'status': 'ok'} |
+
+| **ℹ  NOTE** The X-API-Token header restricts access to your VBA client only. Set VALIDATION_URL to include it, or add it as a header — see Section 6 for the VBA wiring. |
+| --- |
+
+# **04  Docker Setup**
+
+## **4.1  Dockerfile**
+
+| FROM python:3.12-slim |
+| --- |
+|  |
+| WORKDIR /app |
+| COPY requirements.txt . |
+| RUN pip install --no-cache-dir -r requirements.txt |
+|  |
+| COPY app/ . |
+|  |
+| CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"] |
+
+## **4.2  docker-compose.yml**
+
+| services: |
+| --- |
+| license: |
+| build: . |
+| restart: unless-stopped |
+| ports: |
+| - '127.0.0.1:8010:8000'   # internal only; nginx proxies externally |
+| volumes: |
+| - ./data:/data             # persists clients.db across restarts |
+| environment: |
+| - LICENSE_PEPPER=AAM$L1c3nse#Authority::v4   # change this |
+| - API_TOKEN=your-secret-token-here           # change this |
+| - DB_PATH=/data/clients.db |
+
+| **⚠  WARNING** Port 8010 is bound to 127.0.0.1 only — it is NOT exposed to the internet. Nginx proxies public HTTPS traffic to it. |
+| --- |
+
+# **05  Nginx Configuration**
+
+Add a new server block for license.serverreach.com. This assumes certbot/Let's Encrypt is already configured on your VPS.
+
+| # /etc/nginx/sites-available/license.serverreach.com |
+| --- |
+|  |
+| server { |
+| listen 80; |
+| server_name license.serverreach.com; |
+| return 301 https://$host$request_uri; |
+| } |
+|  |
+| server { |
+| listen 443 ssl; |
+| server_name license.serverreach.com; |
+|  |
+| ssl_certificate     /etc/letsencrypt/live/license.serverreach.com/fullchain.pem; |
+| ssl_certificate_key /etc/letsencrypt/live/license.serverreach.com/privkey.pem; |
+|  |
+| location / { |
+| proxy_pass         http://127.0.0.1:8010; |
+| proxy_set_header   Host $host; |
+| proxy_set_header   X-Real-IP $remote_addr; |
+| proxy_read_timeout 10s; |
+| } |
+| } |
+
+| # Enable and reload |
+| --- |
+| sudo ln -s /etc/nginx/sites-available/license.serverreach.com \ |
+| /etc/nginx/sites-enabled/ |
+| sudo nginx -t && sudo systemctl reload nginx |
+|  |
+| # Issue SSL certificate |
+| sudo certbot --nginx -d license.serverreach.com |
+
+# **06  Deploy ****&**** First Run**
+
+## **6.1  Copy files to VPS**
+
+| # On your local machine |
+| --- |
+| scp -r /path/to/aam-license/ user@your-vps:/opt/aam-license/ |
+|  |
+| # On the VPS |
+| cd /opt/aam-license |
+| docker compose up -d --build |
+|  |
+| # Verify it started |
+| docker compose logs -f |
+| curl http://127.0.0.1:8010/health |
+| # Expected: {"status": "ok"} |
+
+## **6.2  Add your first client**
+
+| # Connect to SQLite directly |
+| --- |
+| docker compose exec license sqlite3 /data/clients.db |
+|  |
+| -- Inside SQLite |
+| INSERT INTO clients (client_id, tier, expires, is_active, note) |
+| VALUES ('TESTCO', 2, '2030-01-01', 1, 'Test client'); |
+|  |
+| SELECT * FROM clients; |
+| .quit |
+
+## **6.3  Test the endpoint manually**
+
+| curl -H 'X-API-Token: your-secret-token-here' \ |
+| --- |
+| 'https://license.serverreach.com/validate?client=TESTCO&ts=123' |
+|  |
+| # Expected output (your SIG will differ based on your pepper): |
+| # TIER=2│EXPIRES=2030-01-01│CLIENT=TESTCO│SIG=<base64> |
+
+# **07  Wire LICENSE_LOCK to the Endpoint**
+
+Run these two lines in the **client Access database** Immediate Window to point LICENSE_LOCK at your server:
+
+| AAM_LicenseLock_SetValidationUrl _ |
+| --- |
+| "https://license.serverreach.com/validate" |
+|  |
+| AAM_LicenseLock_SetClientId "TESTCO" |
+
+| **ℹ  NOTE** The current LICENSE_LOCK HTTP call does not send the X-API-Token header. If you want to lock the endpoint down, either make the URL hard to guess (a long random path segment), or extend AAM_LL_FetchOnlinePayload to add the header via oHttp.setRequestHeader. |
+| --- |
+
+After setting the URL, close and reopen the database. Run AAM_LicenseLock_DebugDump — Result should change from GRACE to PASS.
+
+# **08  Client Management**
+
+## **8.1  Add a new client**
+
+| docker compose exec license sqlite3 /data/clients.db |
+| --- |
+|  |
+| INSERT INTO clients (client_id, tier, expires, is_active, note) |
+| VALUES ('ACME_CORP', 3, '2027-06-30', 1, 'Acme Business tier'); |
+
+## **8.2  Upgrade a client tier**
+
+| UPDATE clients SET tier = 4, expires = '2028-12-31' |
+| --- |
+| WHERE client_id = 'ACME_CORP'; |
+
+| **✔  TIP** No code deployment needed. The client picks up the new tier on their next app open — Bootstrap calls LICENSE_LOCK, LICENSE_LOCK fetches the new payload, Bootstrap resolves the higher tier. |
+| --- |
+
+## **8.3  Revoke a client immediately**
+
+| UPDATE clients SET is_active = 0 WHERE client_id = 'ACME_CORP'; |
+| --- |
+
+| **⚠  WARNING** Revocation is not instant from the client's perspective — they have up to GRACE_HOURS (default 72h) before the app is blocked. To reduce this window, lower GRACE_HOURS when deploying to sensitive clients. |
+| --- |
+
+## **8.4  Reinstate a revoked client**
+
+| UPDATE clients SET is_active = 1 WHERE client_id = 'ACME_CORP'; |
+| --- |
+
+# **09  Maintenance**
+
+| **Task** | **Command** |
+| --- | --- |
+| View logs | docker compose logs -f |
+| Restart container | docker compose restart license |
+| Backup database | cp /opt/aam-license/data/clients.db ~/clients.db.bak |
+| Renew SSL cert | sudo certbot renew --dry-run |
+| Rebuild after code change | docker compose up -d --build |
+
+# **10  Security Checklist**
+
+- **Change **LICENSE_PEPPER** before first real deployment** — update in config.py, AAM_Vault.bas, and AAM_LicenseGen.bas simultaneously.
+
+- **Change **API_TOKEN** — use a long random string (32+ chars).**
+
+- Port 8010 is **127.0.0.1 only** — confirm with: ss -tlnp | grep 8010
+
+- SSL is enforced — HTTP redirects to HTTPS in the nginx config.
+
+- Back up clients.db regularly — it is the single source of truth for all licenses.
+
+- Do not expose /docs (FastAPI Swagger) in production — add docs_url=None to the FastAPI constructor after testing.
+
+| **✔  TIP** Once this is running, your entire licensing flow is: add a row to clients.db → client opens Access → PASS. Revoke a row → client is blocked within GRACE_HOURS. No code deployments, no manual payload copy-paste. |
+| --- |
+
+VENDOR CONFIDENTIAL  |  Page  of

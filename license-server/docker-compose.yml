@@ -1,0 +1,18 @@
+services:
+  license:
+    build: .
+    container_name: aam-license
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      - DB_PATH=/data/clients.db
+    ports:
+      - "127.0.0.1:8010:8000"
+    volumes:
+      - ./data:/data
+    networks:
+      - proxy
+
+networks:
+  proxy:
+    external: true

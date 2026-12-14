@@ -1,0 +1,15 @@
+SCHEMA SUMMARY
+DB: AAM_Access_Advanced_Modules.accdb
+Path: C:\Users\mostafa.shabban\OneDrive - G-III Apparel Group Ltd\Desktop\Dev Access\Access Advanced Modules
+Timestamp: 2026-07-02 15:01:22
+
+Tables:
+ - AAM_tbl_AuditLog
+ - AAM_tbl_ErrorLog
+ - AAM_tbl_FrameworkConfig
+ - AAM_tbl_Notifications
+ - AAM_tbl_Users
+
+Relationships: see relationships.txt
+References: see references_*.json in logs
+

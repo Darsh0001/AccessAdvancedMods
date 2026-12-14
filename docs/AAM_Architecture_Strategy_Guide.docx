@@ -1,0 +1,867 @@
+AccessAdvancedMods (AAM) Architecture, Strategy & Build Guide — v1.23
+
+**AccessAdvancedMods (AAM)**
+
+Framework Architecture, Strategy & Build Guide
+
+*Version 1.23 • Developer Reference • Confidential — Internal Use Only*
+
+| **What changed in v1.23 **AI Engine v1.1 completes the Seal B migration: provider keys (AI_ENGINE / KEY_*) now store at AAM_SEAL_B, so the Seal B set defined in v1.21 is fully wired and no Seal A consumer of a network credential remains. The substantive change is not the seal but the failure vocabulary. Before v1.1 the chain skipped a provider whose key could not be read, and a locked key read as an absent key — a license-server outage was therefore indistinguishable from a misconfigured chain, and the run ended FAIL with "no API key stored" against a provider that had one. AE_GetKey now returns the Vault state alongside the value, so LOCKED and MISSING are separate outcomes (Section 10.16). Four behaviours follow. Key resolution moved out of AE_Send and into the chain loop, because the loop is the only place that can tell a locked provider from a failed one; AE_Send now receives the key it should use. A locked provider is skipped rather than treated as fatal, so a keyless local endpoint (KEYREQ=0) still answers during an outage, and the run ends LOCKED only when nothing was ever dispatched — if any provider was actually tried, its transport error is the more useful truth. AE_CountCall moved to first dispatch, so a fully locked chain consumes no daily allowance. And one silent fragment refresh is attempted per cooldown window (AE_LOCK_COOLDOWN_SEC, 60s) rather than on every call, because repeated network round trips during an outage are what would make a degraded feature feel like a broken one. Nothing raises: AAM_AI_Ask still returns an empty string, LAST_ERROR carries plain English, and the WARNING is logged once per session. AAM_AI_SetKey refuses the write entirely with no fragment, mirroring AAM_Email_SetCredentials. New public surface: AAM_AI_KeyState and AAM_AI_IsLocked, the latter cheap enough for a form's Current event so a host application can disable an AI button before calling. AAM_AI_ClearKey deliberately stays Seal A — it writes an empty string, which is not a secret, so a key remains revocable offline. The refresh hook calls AAM_Bootstrap_EnsureFragment through Application.Run under a trap, so the module compiles and degrades correctly on a build where that routine does not exist yet; it is the license-server endpoint, still item 1 on the go-live path. Sections 06 (Mod Matrix) and 09 (Public API Reference) updated. Builds on v1.22 (Email Engine Seal B) and prior versions. |
+| --- |
+
+| **What changed in v1.22 **Email Engine v1.2 is the first consumer wired to Vault Seal B. The SMTP password now stores at AAM_SEAL_B and the username stays at Seal A, so a copied .accdb — including unattended AutoBackup output — carries no usable mail credential without an activated session. Three behaviours make the locked state safe rather than merely secure. AAM_Email_SetCredentials refuses the entire call when no fragment is present, writing neither field and returning False, so a caller can never be told a half-stored credential pair was saved. AAM_Email_SendQueued abandons the pass before the first attempt when the password is locked and the pass would run through CDO: the queue is left completely intact, no retry counter moves, and LAST_SEND_STATUS is set to LOCKED — sending an empty password to CDO would have failed every item on SMTP auth and marched the whole queue toward DEAD for a reason unrelated to the mail. AAM_Email_GetStatus reports the unavailable credential in its status line. A password that was never set is MISSING, not LOCKED, so an unauthenticated relay is unaffected; Outlook transport never touches these credentials and is unaffected; an AUTO pass with no SMTP server configured still routes to Outlook. Section 10.8, which recommended the OUTLOOK transport specifically because credentials travelled with the database, is revised: under Seal B that argument no longer holds for the password. Sections 06 (Mod Matrix), 09 (Public API Reference) and 10.8 updated. AI Engine (KEY_* provider keys) is the remaining Seal A consumer and is next. Builds on v1.21 (Vault seal tiering) and prior versions. |
+| --- |
+
+| **What changed in v1.21 **AAM_Vault v1.7 introduces SEAL TIERING, the client half of the license-server-issued pepper-fragment model. Sealed values now carry their tier in the value prefix rather than in a new column: 'AAM2:' is Seal A, keyed on PBKDF2(VAULT_PEPPER, per-DB KDF_SALT) exactly as before, and 'AAM3:' is Seal B, keyed on PBKDF2(VAULT_PEPPER + '::SEALB::' + server fragment, KDF_SALT). Putting the tier in the value rather than in a column means no schema change, no re-seal of existing Seal A values, and no second read to learn how to open a value — IsEncrypted keeps its original meaning. The split exists because of a circular dependency: the activation token needed to reach the server cannot itself require the server's fragment. Seal A therefore covers everything needed to reach the server (activation token, install ID, license payload, KDF salt) and Seal B covers only AI provider keys (AI_ENGINE / KEY_*) and the SMTP password (EMAIL_ENGINE / SMTP_PASSWORD) — both of which need the network to be useful at all, so the offline penalty falls almost entirely on features that were already offline-unavailable. The fragment is derived server-side as HMAC-SHA256(master_secret, client_id), is handed to the client at activation, is held in RAM for the session and is never written to disk, so a stolen .accdb is inert for Seal B. Behaviour degrades, never hard-fails: with no fragment, Seal A reads and writes work normally, Seal B reads return an empty string with state LOCKED, and Seal B writes are refused and logged rather than overwriting a good stored value with an empty one. New public surface: AAM_Vault_SetFragment / _ClearFragment / _HasFragment / _SealTierOf / _LastSecretState / _SealBSelfTest, and an optional sealTier argument on AAM_Encrypt and AAM_StoreSecret that defaults to Seal A so every existing call site is unchanged. AAM_Vault_MigrateSecrets now runs two idempotent passes (legacy XOR to Seal A, then Seal A to Seal B for the target rows) and reports a deferred count when no fragment is present. Vault performs no network I/O; fetching the fragment belongs to the activation path. A defect that made every migration run since v1.4 a silent no-op is recorded as Section 10.15. Sections 03 (Vault Encryption), 06 (Mod Matrix), 08 (Gotchas) and 09 (Public API Reference) updated. Two Auto-Backup items from v1.8 (Section 10.5) remain open and parked. Builds on v1.20 (AAM_Integrate production-verified) and prior versions. |
+| --- |
+
+| **What changed in v1.20 **AAM_Integrate (Mod #24, v1.1) is now built and production-verified — the framework's integration and operations helper, and the first mod that is deliberately NOT registered and NOT gated. A registry row would give it an IS_ENABLED gate, and a disabled gate would silently kill every form hook across the host application; its fan-out targets already self-gate, so a second gate buys nothing and risks everything. Three capabilities: six form hooks (HookOpen / HookCurrent / HookBeforeUpdate / HookAfterUpdate / HookDelete / HookClose) that fan out to Maint Lock, Gatekeeper, Aesthetic, Preferences, Heartbeat, AI Context, Notify and Audit under individual error traps, so one broken mod cannot stop the chain and a host form always opens; AAM_Integrate_ApplyTier, which sets IS_ENABLED across the whole registry to match the licensed tier in one call (tier is a CEILING, not a switch — Bootstrap requires TIER_REQUIRED <= licensed tier AND IS_ENABLED=True, and ApplyTier is what makes the second follow from the first); and AAM_Integrate_Report, the framework's first uniform liveness check, listing every registered mod with tier, enabled state and last Bootstrap step. The before-image cache that makes Audit automatic is RAM-only — no new table. A compile-time defect in Report Automator (v1.1) found during this work is recorded as Section 10.13, and the liveness-probe rule as Section 10.14. Two Auto-Backup items from v1.8 (Section 10.5) remain open and parked. Builds on v1.19 (AI Engine production-verified) and prior versions. |
+| --- |
+
+| **What changed in v1.19 **Multi-Provider AI Engine (AI_ENGINE, v1.0, INIT_ORDER 23, Tier 4) is now built and production-verified, completing Tier 4 and the numbered mod set. It is the framework's single outbound AI call point: nothing else may talk to a provider directly. Providers are rows in AAM_tbl_FrameworkConfig under the AI_PROVIDERS sub-namespace, stored as pipe-delimited KEY=VALUE tokens (SHAPE / URL / MODEL / MAXTOK / TEMP / TIMEOUT / TOKKEY / APIVER / KEYREQ / ENABLED) — no new table. Three request shapes are supported: OPENAI (which also covers every OpenAI-compatible endpoint, local Ollama and LM Studio included), ANTHROPIC and AZURE. PROVIDER_CHAIN is tried left to right and the first HTTP 2xx with a non-empty reply wins; a provider with no stored key or with ENABLED=0 is skipped rather than counted as a failure, which is what makes the chain a genuine failover rather than a retry list. API keys never touch plain text — they go through the Vault under KEY_<PROVIDER> with IsEncrypted=True. Cost control is two-sided: MAX_PROMPT_CHARS trims the assembled prompt before it is ever sent, and DAILY_CALL_LIMIT caps calls per calendar day with automatic rollover reset. AAM_AI_AskWithContext wraps the question in the Mod #22 context block, so the pair forms the complete AI path: #22 decides what the model may see, #23 decides who it is sent to. A locale-independent JSON numeric rule found during verification is recorded as Section 10.12. Section 04 (Startup Sequence), Section 06 (Mod Matrix) and Section 09 (Public API Reference) updated. Two Auto-Backup items from v1.8 (Section 10.5) remain open and parked. Builds on v1.18 (AI Context Builder production-verified) and prior versions. |
+| --- |
+
+| **What changed in v1.18 **AI Context Builder (AI_CONTEXT, v1.0, INIT_ORDER 22, Tier 4) is now built and production-verified — the first Tier 4 mod. It calls no AI provider and sends nothing anywhere: it reads the live schema and the form the user is looking at, and returns text. A named scope (CTX_SCOPES) selects tables and options as pipe-delimited KEY=VALUE tokens (TABLES / EXCLUDE / MAXTABLES / SAMPLES / REL / NOTE / ROLE / ENABLED); friendly field labels live in CTX_LABELS as one row per table, and per-table redaction lists in CTX_REDACT — no new table. Each field line carries type, size, PK and AutoNumber flags, Required, the native ACE ValidationRule and any Validation Engine rule spec found under VLD_<TABLE>. Redaction is enforced twice: a redacted field is emitted as its name plus [redacted] so the model knows the column exists, and it is dropped from the sample projection so its values are never read at all. AAM_Ctx_Build assembles header, schema, cached record context and question, then trims to MAX_CHARS with an explicit truncation marker; the schema half is cached per scope for CACHE_MINUTES. AAM_Ctx_HookForm caches the current record from Form_Current for Mod #23 to pick up. Section 04 (Startup Sequence), Section 06 (Mod Matrix) and Section 09 (Public API Reference) updated; the tier-gate and dependency-repoint sequence needed to bring the first Tier 4 mod online is recorded as Section 10.11. Two Auto-Backup items from v1.8 (Section 10.5) remain open and parked. Builds on v1.17 (Report Automator production-verified) and prior versions. |
+| --- |
+
+| **What changed in v1.17 **Report Automator (REPORT_AUTO, v1.0, INIT_ORDER 21, Tier 3) is now built and production-verified. It adds no output machinery of its own: a job names an Export Master profile, a schedule and a recipient list, and when the job falls due Report Automator asks AAM_Export_RunProfile for the file and hands the returned path to AAM_Email_Enqueue as an attachment. Job definitions live in AAM_tbl_FrameworkConfig under the RPT_JOBS sub-namespace as pipe-delimited KEY=VALUE tokens (PROFILE / TO / CC / SUBJECT / BODY / HTML / FREQ_HOURS / DAYS / HOUR / FOLDER / ROLE / ENABLED); per-job run state is held separately under RPT_STATE so a run never rewrites the job definition — no new table. AAM_Report_DryRun resolves a job end to end, including the expanded subject and body and the resolved export profile, and reports what would happen without touching either engine. Two scheduling decisions are deliberate and are recorded as a standing rule in Section 10.10: LAST_RUN is stamped before the export is attempted, not after, so a failing job waits out its full interval instead of re-firing on every sweep; and FREQ_HOURS of zero or less means manual-only, with no “every startup” magic value — startup sweeps are governed solely by RUN_ON_STARTUP, which defaults to False. Section 04 (Startup Sequence), Section 06 (Mod Matrix) and Section 09 (Public API Reference) updated. Two Auto-Backup items from v1.8 (Section 10.5) remain open and parked. Builds on v1.16 (Export Master production-verified) and prior versions. |
+| --- |
+
+| **What changed in v1.16 **Export Master (EXPORT_MASTER, v1.0, INIT_ORDER 20, Tier 3) is now built and production-verified. One export path for the whole application: saved profiles plus ad-hoc and form-hook runners, all funnelling into a single core. Profiles and settings live in AAM_tbl_FrameworkConfig under ModName=EXPORT_MASTER and the EXP_PROFILES sub-namespace (pipe-delimited KEY=VALUE tokens, same convention as OSR_TARGETS) — no new table. Two engines: CSV/TXT written directly from a snapshot recordset (RFC-4180 quoting, UTF-8 BOM via ADODB.Stream with an FSO Unicode fallback), and XLSX/HTML/PDF via DoCmd.TransferSpreadsheet / DoCmd.OutputTo against a temporary QueryDef dropped on every exit path including the error path (new gotcha in Section 08). Row caps are injected as SELECT TOP rather than enforced in the read loop. Gatekeeper role gate is soft-optional and fails open, so the registry dependency was repointed GATEKEEPER → ERROR_LOGGER during verification (Section 10.9). Section 04 (Startup Sequence), Section 06 (Mod Matrix) and Section 09 (Public API Reference) updated. Two Auto-Backup items from v1.8 (Section 10.5) remain open and parked. Builds on v1.15 (Email Engine production-verified) and prior versions. |
+| --- |
+
+| **01** | **Vision ****&**** Core Philosophy** — *What AAM is and the principles it is built on* |
+| --- | --- |
+
+## What AAM Is
+
+AccessAdvancedMods (AAM) is a professional-grade SDK for Microsoft Access. It provides a library of independently deployable mods that can be bundled into tiered packages or licensed individually. The framework is designed to be dropped into any existing Access application with minimal friction.
+
+## Founding Principles
+
+- **AAM_ prefix on all objects — **every table, module, form, and function is namespaced to prevent collisions with the host application.
+
+- **Single-table configuration — **all settings for every mod live in AAM_tbl_FrameworkConfig as Key/Value pairs. No mod creates its own config table (see the exceptions box in Section 02).
+
+- **Encrypted sensitive data — **API keys, credentials, and license payloads are encrypted by the Vault before storage and decrypted at runtime. Never stored in plain text.
+
+- **Self-healing (idempotency) — **on first run a mod’s Initialize_ checks AAM_tbl_FrameworkConfig for its required keys and seeds any that are missing via DAO.
+
+- **Late binding — **CreateObject is used exclusively. No early-bound references. The framework runs regardless of Office version or bitness.
+
+- **Graceful degradation — **if a mod is disabled (IS_ENABLED = False), calls to its public functions return a friendly ‘feature not available’ result rather than a runtime error.
+
+| **Design Constraint **The Windows registry must never be used. All state, configuration, and licensing data lives inside AAM_tbl_FrameworkConfig (encrypted where sensitive). This ensures full portability and simplifies deployment. |
+| --- |
+
+| **02** | **Core Architecture** — *The Bootstrap Orchestrator model and the unified config tables* |
+| --- | --- |
+
+## The Bootstrap Orchestrator
+
+A single AAM_Bootstrap module runs first on every startup and owns all table-provisioning and key-verification logic centrally, so individual mods become pure engines. On each run AAM_Bootstrap_Run:
+
+- Ensures both framework tables exist (AAM_tbl_FrameworkConfig and AAM_tbl_ErrorLog). In practice Vault has already created them at init order 1.
+
+- Seeds its own keys and the full mod registry (rows under ModName = ‘REGISTRY’), one block of six keys per mod.
+
+- Loads the entire config table into an in-memory cache (m_ConfigCache) — the source of truth for all post-startup reads.
+
+- Decrypts the LICENSE payload via the Vault and resolves the licensed tier (1–4).
+
+- Calls each enabled mod’s AAM_Initialize_ in ascending INIT_ORDER, skipping any mod where IS_ENABLED = False or whose TIER_REQUIRED exceeds the licensed tier.
+
+- Logs every startup step to AAM_tbl_ErrorLog so there is always a clean record of what initialised.
+
+## Startup Sequence (authoritative — matches the seeded registry)
+
+Import order and INIT_ORDER below reflect exactly what AAM_Bootstrap_SeedOwnKeys seeds. Note that INIT_ORDER 2 is the Bootstrap itself, which is not a registry row; the registry therefore runs 1, then 3, 4, 5…
+
+| **INIT_ORDER** | **Module / ModID** | **Why this order** |
+| --- | --- | --- |
+| 0 | **AAM_Types.bas** | Passive Public Type declarations. Imported before all other modules so the compiler can resolve shared types. No runtime call. |
+| 1 | AAM Vault (VAULT) | Encryption engine and sole author of both framework tables. Must exist before any encrypted value is written or read. |
+| 2 | AAM Bootstrap (BOOTSTRAP) | The orchestrator itself. Not a registry row — it drives the sequence. |
+| 3 | Global Error Logger (ERROR_LOGGER) | Online before all later mods so errors are captured from the start. Depends on VAULT. |
+| 4 | Dependency Doctor (DEP_DOCTOR) | Validates the environment before committing to a full startup. Depends on ERROR_LOGGER. |
+| 5 | Auto-Backup (AUTO_BACKUP) | First non-foundation mod. Depends on DEP_DOCTOR. |
+| 6 | Mod-Version Control (VERSION_CTRL) | Depends on DEP_DOCTOR. |
+| 7 | License Lock (LICENSE_LOCK) | Tier 2. Depends on VAULT. (Bootstrap already resolves the tier internally.) |
+| 8 | Access Gatekeeper (GATEKEEPER) | Tier 2. Depends on LICENSE_LOCK. |
+| 9 | Audit Trail (AUDIT_TRAIL) | Tier 2. Depends on ERROR_LOGGER. |
+| 10 | Validation Engine (VALIDATION_ENG) | Tier 2. Depends on AUDIT_TRAIL. Production-verified. |
+| 11 | Aesthetic Engine (AESTHETIC_ENG) | Tier 2. Depends on GATEKEEPER. |
+| 12 | Mod-Preferences (MOD_PREFS) | Tier 2. Depends on GATEKEEPER. |
+| 13 | Notify-Me (NOTIFY_ME) | Tier 2. Depends on GATEKEEPER. |
+| 14 | Silent Heartbeat (HEARTBEAT) | Tier 3. Depends on LICENSE_LOCK. |
+| 15 | Maintenance Lock (MAINT_LOCK) | Tier 3. Depends on HEARTBEAT. |
+| 16 | Telemetry Webhook (TELEMETRY) | Tier 3. Depends on ERROR_LOGGER. |
+| 17 | Duplicate Shield (DUPE_SHIELD) | Tier 3. Depends on VALIDATION_ENG (init-order only; no runtime call). Production-verified. |
+| 18 | Omni-Search (OMNI_SEARCH) | Tier 3. Depends on DEP_DOCTOR (init-order only; no runtime call). Production-verified. |
+| 19 | Email Engine (EMAIL_ENGINE) | Tier 3. Depends on ERROR_LOGGER. Production-verified. |
+| 20 | Export Master (EXPORT_MASTER) | Tier 3. Depends on ERROR_LOGGER (repointed from GATEKEEPER — Section 10.9). Production-verified. |
+| 21 | Report Automator (REPORT_AUTO) | Tier 3. Depends on EMAIL_ENGINE. Production-verified. |
+| 22 | AI Context Builder (AI_CONTEXT) | Tier 4. Depends on ERROR_LOGGER (repointed from GATEKEEPER — Section 10.11). Production-verified. |
+| 23 | Multi-Provider AI Engine (AI_ENGINE) | Tier 4. Depends on AI_CONTEXT (registry seed, no repoint needed). Production-verified. Last numbered mod; the five unsequenced Tier 4 enablement mods have no fixed INIT_ORDER yet. |
+
+| **Corrected in v1.4 **Earlier guides’ Startup Sequence table listed License Lock at step 5 and Gatekeeper at step 6. The seeded registry actually places AUTO_BACKUP=5, VERSION_CTRL=6, LICENSE_LOCK=7, GATEKEEPER=8. The table above now matches AAM_Bootstrap_SeedOwnKeys. |
+| --- |
+
+## AAM_tbl_FrameworkConfig — Schema
+
+Created by AAM_Vault.AAM_EnsureConfigTable. Shared by all mods. A non-unique index spans (ModName, ConfigKey).
+
+| **Field** | **Type** | **Purpose / Notes** |
+| --- | --- | --- |
+| **ConfigID** | AutoNumber (Long) | Primary key. Created by Vault; not previously documented. Present on every row. |
+| ModName | Text (50) | Identifies the owning mod, e.g. VAULT, AI_ENGINE, REGISTRY, LICENSE. AllowZeroLength = False. |
+| ConfigKey | Text (100) | Name of the setting, e.g. API_KEY, INIT_ORDER, PAYLOAD. AllowZeroLength = False. |
+| ConfigValue | Memo (Long Text) | Value — encrypted if sensitive. AllowZeroLength = True. Authenticated AES-256 via AAM_Encrypt(), tagged ‘AAM2:’. Memo because sealed values exceed 255 chars. |
+| IsEncrypted | Boolean | True ⇒ run AAM_Decrypt() before use. |
+| LastModified | DateTime | Audit timestamp, set on every write. |
+
+| **Critical — AllowZeroLength **ConfigValue must have AllowZeroLength = True. Some keys legitimately hold empty strings (e.g. DEPENDS_ON for root mods, optional settings left blank). If False, DAO raises Error 3315 and aborts the write. Vault sets this correctly; verify it if the table was created by an older build. |
+| --- |
+
+## AAM_tbl_ErrorLog — Canonical Schema (as created by AAM_Vault v1.3)
+
+AAM_Vault is the sole author of this table and creates it with the complete schema on first run — no migration is needed on fresh installs. These are the only field names any mod may reference.
+
+| **Field** | **Type** | **Notes** |
+| --- | --- | --- |
+| ErrorID | AutoNumber | Primary key (PK_ErrorLog). |
+| **LogTimestamp** | DateTime | Canonical timestamp. Written by all loggers. |
+| ModName | Text (50) | Mod raising the entry. |
+| FunctionName | Text (100) | Function raising the entry. |
+| **ErrorNumber** | Long | VBA Err.Number. 0 = informational entry. |
+| **ErrorDescription** | Text (255) | Err.Description or message text. |
+| StackHint | Text (255) | Short call-stack hint (Vault/Logger). |
+| StackTrace | Memo | Structured JSON payload from the Error Logger (severity, stackHint, userName, errNumber, timestamp). |
+| UserName | Text (100) | Environ(“USERNAME”) at time of write. |
+
+| **Corrected in v1.4 — ErrorTime is NOT a field** **The live table has no ErrorTime field. **The v1.2 guide listed ErrorTime as ‘written by Bootstrap’s LogStep’; that was incorrect — LogStep writes LogTimestamp. Vault is the sole creator and never makes ErrorTime, so the canonical timestamp column is LogTimestamp. (Bootstrap’s own EnsureErrorTable does declare an ErrorTime column, but it is dormant — see Section 10.) |
+| --- |
+
+| **Verify before writing a new mod **Never assume field names from memory. Dump the live schema first: run AAM_DebugConfig (config table) and AAM_ErrLog_DebugDump (error log) in the Immediate Window. These are the real diagnostics — there is no AAM_ShowErrorLogFields sub (that name in v1.3 was a documentation error). |
+| --- |
+
+## Permitted Exceptions to the Single-Table Rule
+
+The single-table rule has exactly these sanctioned carve-outs. No other mod may create its own table without an entry here.
+
+- **AAM_tbl_ErrorLog — **must exist independently so it can be written even when FrameworkConfig is unavailable. Authored by Vault.
+
+- **AAM_tbl_AuditLog — **high-volume change log (Audit Trail mod) that needs its own index strategy. Bootstrap reserves the name via AAM_AUDIT_TABLE.
+
+- **AAM_tbl_SearchIndex — **reserved, not yet exercised. Omni-Search v1.0 (INIT_ORDER 18) queries existing tables directly via LIKE and needed no new table; this carve-out remains available if a future pre-tokenised index is warranted at high record counts.
+
+- **Email / queue tables — **the Email Engine may warrant a send queue at high volume.
+
+| **03** | **Security Mandate** — *Encryption, key derivation, and license integrity* |
+| --- | --- |
+
+## Vault Encryption
+
+All API keys, provider URLs, passwords, and license payloads pass through the Vault before being written to AAM_tbl_FrameworkConfig and are decrypted by the Vault before use. Cryptographic primitives live in AAM_Crypto.bas, which calls the Windows crypto provider via Win32 API declarations (not COM references, so the late-binding rule holds).
+
+- **Algorithm — **authenticated AES-256 (AES-256-CBC + HMAC-SHA256, Encrypt-then-MAC) with a random IV per value. A tampered or wrong-key value is rejected on decrypt rather than returning garbage.
+
+- **Key derivation — **PBKDF2-HMAC-SHA256 over a hardcoded pepper (VAULT_PEPPER) plus a per-database random salt (VAULT/KDF_SALT, auto-provisioned on first run). Each deployment therefore uses a distinct key; the derived key is cached for the session.
+
+- **Format **&** migration — **sealed values are tagged with a 5-character tier prefix + Base64: ‘AAM2:’ = Seal A, ‘AAM3:’ = Seal B. Values without either prefix are decrypted by the legacy XOR path, so pre-1.4 secrets keep working; AAM_Vault_MigrateSecrets moves legacy values forward to Seal A and Seal B target rows forward to Seal B, in two idempotent passes.
+
+- **Seal tiers (v1.7) — **Seal A is keyed on the code pepper plus the per-database KDF salt and works offline. Seal B is keyed on the code pepper plus a server-issued fragment, derived server-side as HMAC-SHA256(master_secret, client_id), held in RAM for the session and never written to disk. The tier is carried in the value prefix, not in a column, so IsEncrypted keeps its original meaning and no schema change was required. The Seal B set is deliberately narrow — AI_ENGINE / KEY_* and EMAIL_ENGINE / SMTP_PASSWORD — because both consumers require the network anyway. The split is forced by a circular dependency: the activation token used to reach the server cannot itself need the server's fragment, so everything on the path to the server stays Seal A.
+
+- **Offline behaviour — **degrade, never hard-fail. With no fragment in the session, Seal A is unaffected, Seal B reads return an empty string with AAM_Vault_LastSecretState = LOCKED, and Seal B writes are refused and logged rather than blanking a stored secret. Consumers check AAM_Vault_HasFragment and report the feature unavailable.
+
+- **Public surface — **AAM_Encrypt / AAM_Decrypt, with wrappers AAM_StoreSecret / AAM_RetrieveSecret. AAM_Encrypt and AAM_StoreSecret take an optional sealTier argument defaulting to AAM_SEAL_A. No other module reads or writes encrypted values directly.
+
+- **No registry — **all sensitive data lives only in AAM_tbl_FrameworkConfig with IsEncrypted = True (ConfigValue is a Memo field, since sealed values exceed 255 chars).
+
+## License Integrity
+
+The license payload (TIER / EXPIRES / CLIENT) carries an HMAC-SHA256 tag in a trailing |SIG= field. AAM_Vault_VerifyLicense recomputes the tag with a dedicated license pepper; Bootstrap’s ResolveLicenseTier refuses to trust the tier unless the signature verifies, defaulting to Tier 1 otherwise. Licenses are minted by the vendor-only AAM_LicenseGen tool, which is never shipped to clients.
+
+## Honest Threat Model
+
+- **Protects against — **casual inspection of the config table, accidental config drift, and hand-edited tiers; and it isolates deployments so cracking one file does not expose another.
+
+- **Does NOT protect against — **an expert who has both the database file and the VBA source: the pepper and verify key ship in the code, so a determined reverse-engineer could derive keys or forge a tag offline.
+
+- **True secrecy / unforgeability — **for high-value provider keys, do not ship them at all — proxy AI/email calls through your server (planned with those engines). For licensing, the server-side check in License Lock is the unforgeable anchor; the offline signature is the tamper-evident first layer.
+
+| **Storage pattern for a secret** *’** Write (AES-seals, sets IsEncrypted=True):* AAM_StoreSecret “AI_ENGINE”, “API_KEY”, sPlainKey *’** Read (opens + authenticates automatically):* Dim k As String k = AAM_RetrieveSecret(“AI_ENGINE”, “API_KEY”) |
+| --- |
+
+| **04** | **Build Order** — *Prioritised sequence — 24 files total (AAM_Types + 23 mods)* |
+| --- | --- |
+
+Build in this order; each mod rests on a stable foundation below it. The ModID is the exact registry identifier; Bootstrap calls AAM_Initialize_ via Application.Run. Status reflects production-verified mods.
+
+| **#** | **Friendly Name** | **ModID** | **Tier** | **Depends On** | **Status / Notes** |
+| --- | --- | --- | --- | --- | --- |
+| 0 | AAM Types | (none) | Core | — | Verified v1.1. Shared Public Types incl. AAM_DepCheckResult, AAM_DepReport. Import FIRST. |
+| 0 | AAM Crypto | (none) | Core | — | Verified v1.1. AES-256 / HMAC-SHA256 / PBKDF2 via Windows provider. Import after Types, before Vault. |
+| 1 | AAM Vault | VAULT | Core | — | Verified v1.7. Authenticated AES-256, per-deployment key, Seal A / Seal B tiering with RAM-only server fragment, Memo ConfigValue, license HMAC verify, two-pass migration. |
+| 2 | AAM Bootstrap | BOOTSTRAP | Core | — | Verified v1.5. Orchestrator + config cache; rejects unsigned/tampered licenses. v1.5 fixes the no-op-seed cache clobber (Section 10.4) and adds dbSeeChanges to the config/error writers. |
+| 3 | Global Error Logger | ERROR_LOGGER | Core | VAULT | Verified v1.1. JSON payload in StackTrace (Memo); in-memory ring buffer; severity levels. |
+| 4 | Dependency Doctor | DEP_DOCTOR | Core | ERROR_LOGGER | Verified v1.0. Eight checks; uses CurrentProject.Path for disk space; results cached + persisted as RESULT_*. |
+| 5 | Auto-Backup | AUTO_BACKUP | Core | DEP_DOCTOR | Verified v1.0. Scheduled file backup (FREQ_HOURS); keep-last-N retention; chunked CRC32 manifest in FrameworkConfig (no table); CRC_MAX_MB cap. Backs up SOURCE_PATH (front-end default; set backend in production). |
+| 6 | Mod-Version Control | VERSION_CTRL | Core | DEP_DOCTOR | Verified v1.0. Fetches a delimited-text changelog from a configurable URL (ServerXMLHTTP) or backend file (FSO); dotted-numeric version compare vs installed; non-blocking startup; update prompt + form hook. Stores no secrets, no table. |
+| 7 | License Lock | LICENSE_LOCK | Pro | VAULT | Verified v1.0. 3-stage enforcement: local HMAC/tier/expiry (trusts Bootstrap’s decrypt), online HTTP GET to a validation endpoint, 72-hour offline grace via LAST_ONLINE. Late-bound MSXML2.ServerXMLHTTP. Blank VALIDATION_URL skips the online check. Failure policy: MsgBox + Cancel=True on the calling form. |
+| 8 | Access Gatekeeper | GATEKEEPER | Pro | LICENSE_LOCK | Verified v1.0. PBKDF2-HMAC-SHA256 login; RAM-only session token (never persisted); lockout after MAX_FAIL, auto-unlock after LOCKOUT_MINUTES. Owns AAM_tbl_Users (UserID, Username, PasswordHash, Role, IsActive, FailCount, LockedUntil, LastLogin, CreatedOn) — a documented single-table-rule exception. Default seed admin/Admin@AAM1 (ADMIN). |
+| 9 | Audit Trail | AUDIT_TRAIL | Pro | ERROR_LOGGER | Verified v1.0. Tamper-evident, append-only log in its own AAM_tbl_AuditLog (documented exception) — Who/What/Where/When plus a SHA-256 HMAC chained to the previous row’s hash. Anonymous events recorded as “SYSTEM” when Gatekeeper has no session. |
+| 10 | Validation Engine | VALIDATION_ENG | Pro | AUDIT_TRAIL | Verified v1.0. Per-field validation rules (REQUIRED, MINLEN/MAXLEN, MIN/MAX, PATTERN) stored as pipe-delimited specs under ModName=VLD_. Resolved the build-order gap tracked in 10.6; Mod-Preferences had been built into this slot by mistake in an earlier session and was later corrected into its own INIT_ORDER 12 slot. |
+| 11 | Aesthetic Engine | AESTHETIC_ENG | Pro | GATEKEEPER | Verified v1.0. Named colour+font theme palettes applied to all open forms/reports at runtime; three built-ins (DEFAULT, DARK, LIGHT); rollback stack depth 5; permission gate via Gatekeeper role, bypassed when Gatekeeper isn’t initialised. Form hook: AAM_AE_HookForm Me. |
+| 12 | Mod-Preferences | MOD_PREFS | Pro | GATEKEEPER | Verified v1.0. Namespaced per-user/default/anonymous preference storage (PREF_, PREF_DEFAULTS, PREF_ANONYMOUS) with a defined resolution order and pipe-delimited export/import. Rebuilt once mid-stream to fix a namespace bug and a WriteConfig-vs-UpsertConfig error-handling defect. |
+| 13 | Notify-Me | NOTIFY_ME | Pro | GATEKEEPER | Verified v1.0. In-app notifications with LOW/NORMAL/HIGH/CRITICAL priority and dismissed-by + timestamp tracking, stored in its own AAM_tbl_Notifications (documented exception). Soft-optional Gatekeeper dependency. |
+| 14 | Silent Heartbeat | HEARTBEAT | Biz | LICENSE_LOCK | Verified v1.0. Background health + license ping in a single late-bound MSXML2.ServerXMLHTTP call; TLS 1.2 forced via SetOption 2, 2048; tolerates 72h offline before treating the license as unconfirmed. |
+| 15 | Maintenance Lock | MAINT_LOCK | Biz | HEARTBEAT | Verified v1.0. Application-wide maintenance flag; non-bypass-role users are blocked from gated forms with a configurable message. Scalar state only (no table). Role-gate and Enable/Disable both fail OPEN when Gatekeeper has no auth context, so the lock can never strand every user out. |
+| 16 | Telemetry Webhook | TELEMETRY | Biz | ERROR_LOGGER | Verified v1.0. Queues usage/error events (Chr(30)/Chr(31)-delimited, FIFO-capped at MAX_QUEUE_SIZE) and flushes them as a JSON array to a configurable webhook via late-bound MSXML2.ServerXMLHTTP. A failed/unreachable flush is a WARNING, not an ERROR, and leaves the queue intact for the next AAM_Telemetry_Flush call — no real-time retry loop. |
+| 17 | Duplicate Shield | DUPE_SHIELD | Biz | VALIDATION_ENG | Verified v1.0. Pre-save duplicate detection against a configured table/field-set (TABLE, FIELDS, KEYFIELD, MATCH, ACTION, MSG specs under ModName=DSH_); self-excludes the record being edited; WARN (override allowed) or BLOCK. No fuzzy matching or review queue in the built version. |
+| 18 | Omni-Search | OMNI_SEARCH | Biz | DEP_DOCTOR | Verified v1.0. Global keyword search across registered “targets” (TABLE, FIELDS, KEYFIELD, DISPLAYFIELD, LABEL specs under ModName=OSR_TARGETS); live case-insensitive LIKE query per target at search time, capped per-target and overall via SELECT TOP. Chr(30)-delimited result rows (Label/KeyValue/DisplayText). No AAM_tbl_SearchIndex / pre-tokenised index in the built version. |
+| 19 | Email Engine | EMAIL_ENGINE | Biz | ERROR_LOGGER | Verified v1.2. SMTP password sealed at Vault Seal B; a locked session refuses credential writes and abandons a CDO pass with the queue intact. Async send queue held in AAM_tbl_FrameworkConfig (Chr(30)/Chr(31) records); per-item result code and description; retry to MAX_RETRY then DEAD, logged once at the flip. Pluggable transport: CDO direct SMTP, Outlook via the local profile, or AUTO (CDO first, Outlook fallback when CDO is absent or SMTP unconfigured). Semicolon-delimited file attachments, path-validated at enqueue. Default SMTP port 465 (CDO implicit SSL). No HTML templating, BCC, embedded images, or mail-merge in the built version. |
+| 20 | Export Master | EXPORT_MASTER | Biz | ERROR_LOGGER | Verified v1.0. Saved export profiles held in AAM_tbl_FrameworkConfig under the EXP_PROFILES sub-namespace as pipe-delimited KEY=VALUE tokens (SOURCE / SQL / FORMAT / FILENAME / FOLDER / HEADERS / MAXROWS / ROLE) — not JSON, and global rather than per user. CSV and TXT are written by the mod itself from a snapshot recordset; XLSX, HTML and PDF go through DoCmd against a temp QueryDef. Form hook exports the visible recordset, honouring the form’s active Filter and OrderBy. Role gate is soft-optional (fails open with no auth context). No scheduling, no email delivery, no column selection UI in the built version. |
+| 21 | Report Automator | REPORT_AUTO | Biz | EMAIL_ENGINE | Verified v1.0. Scheduling and delivery over two verified engines — AAM_Export_RunProfile produces the file, AAM_Email_Enqueue delivers it. Jobs held in AAM_tbl_FrameworkConfig under the RPT_JOBS sub-namespace as pipe-delimited KEY=VALUE tokens; run state kept apart under RPT_STATE. AAM_Report_DryRun previews a job without exporting or queueing. LAST_RUN stamped before the attempt; FREQ_HOURS ≤ 0 means manual-only. |
+| 22 | AI Context Builder | AI_CONTEXT | Ent | ERROR_LOGGER | Verified v1.0. Builds prompt context text only — no provider call, no network. Named scopes under CTX_SCOPES (pipe-delimited TABLES / EXCLUDE / MAXTABLES / SAMPLES / REL / NOTE / ROLE / ENABLED); field labels under CTX_LABELS; redaction lists under CTX_REDACT. Field lines carry type, PK, AutoNumber, Required, the native ACE ValidationRule and any VLD_<TABLE> rule spec. Redacted fields are named but never sampled. Record context comes from the form via AAM_Ctx_HookForm. Output is trimmed to MAX_CHARS and the schema half is cached per scope. No embeddings, no relationship inference beyond db.Relations, no query-result summarisation in the built version. |
+| 23 | Multi-Provider AI Engine | AI_ENGINE | Ent | AI_CONTEXT | Verified v1.1. Provider keys sealed at Vault Seal B; a locked key is reported as LOCKED rather than skipped as absent, a locked chain consumes no daily allowance, and no provider call is attempted. The framework's only outbound AI call point. Providers under AI_PROVIDERS as pipe-delimited SHAPE / URL / MODEL / MAXTOK / TEMP / TIMEOUT / TOKKEY / APIVER / KEYREQ / ENABLED; shapes OPENAI (covers OpenAI-compatible and local endpoints), ANTHROPIC, AZURE. PROVIDER_CHAIN gives ordered failover; an unregistered, disabled, keyless or locked provider is skipped, not failed. Keys sealed by the Vault at Seal B under KEY_<PROVIDER>. MAX_PROMPT_CHARS trims before send, DAILY_CALL_LIMIT caps per calendar day. AAM_AI_AskWithContext composes with Mod #22. No streaming, no tool/function calling, no conversation history in the built version — every call is single-turn. |
+
+**Green rows** are built and production-verified. AAM_LicenseGen.bas is a vendor-only tool kept in your private license-authority database and is never shipped to clients. T4 enablement mods (AAM Field Mapper, Rate Limiter, Session Logger, Mod Manager UI) are built after the AI Engine is stable.
+
+| **05** | **Licensing ****&**** Tier Model** — *How mods are bundled, licensed, and activated per client* |
+| --- | --- |
+
+## Tier Structure
+
+Four cumulative tiers. Each includes everything in the tier below. Tiers are pre-set bundles of IS_ENABLED flags; custom combinations are possible.
+
+| **Tier 1 — Core** | **Tier 2 — Professional** | **Tier 3 — Business** | **Tier 4 — Enterprise** |
+| --- | --- | --- | --- |
+| *Small internal tools* AAM Types AAM Bootstrap Vault Global Error Logger Dependency Doctor Auto-Backup Mod-Version Control | *Multi-user + access control* **Everything in T1** Access Gatekeeper License Lock Audit Trail Validation Engine Aesthetic Engine Mod-Preferences Notify-Me | *Automation + data quality* **Everything in T2** Silent Heartbeat Maintenance Lock Telemetry Webhook Duplicate Shield Omni-Search Email Engine Export Master Report Automator | *Full AI-powered suite* **Everything in T3** Multi-Provider AI Engine AI Context Builder Field Mapper Rate Limiter Session Logger Mod Manager UI |
+
+| **Note on Tier 1 **Bootstrap, Vault, Error Logger, and AAM_Types are invisible infrastructure — not client-facing features. Every deployment ships with them regardless of tier. You would never debug a Tier 2 issue without the Error Logger running. |
+| --- |
+
+## A La Carte Add-ons
+
+Any mod can be licensed individually on top of a base tier, for clients that don’t warrant a full tier upgrade.
+
+- **AAM Query Profiler — **logs slow queries with SQL text. Developer/support tool for complex deployments.
+
+- **AAM Search Index — **pre-tokenised search table for Omni-Search. Recommended at 50k+ records.
+
+- **Extra AI Providers — **unlock specific providers (Claude, OpenAI, Gemini, Local) individually.
+
+- **White-Label Skin — **client logo and locked colour palette beyond Aesthetic Engine defaults.
+
+## How Licensing Works Under the Hood
+
+The license is a single encrypted payload, stored via the Vault under ModName = ‘LICENSE’, ConfigKey = ‘PAYLOAD’, IsEncrypted = True. AAM_Bootstrap_ResolveLicenseTier decrypts and parses it on every startup.
+
+| **Decrypted payload format** TIER=2│EXPIRES=2099-12-31│CLIENT=ACME_CORP│SIG=XXXXX |
+| --- |
+
+- Bootstrap splits the payload on ‘|’ and reads TIER (clamped to 1–4) and EXPIRES. If EXPIRES is in the past, the tier is capped to 1. A missing or unreadable payload also defaults to Tier 1.
+
+- The resolved tier is held in memory (AAM_Bootstrap_GetLicensedTier). During initialisation any mod whose TIER_REQUIRED exceeds it is skipped.
+
+- Upgrading a client = writing a new encrypted PAYLOAD to their backend config table. The next app open picks it up — no code deployment.
+
+- Calls into a disabled mod’s public function return a graceful ‘feature not available in your current plan’ result, never a runtime error.
+
+| **06** | **Additional Mod Ideas** — *Features beyond the original 23 worth considering* |
+| --- | --- |
+
+## AAM Mod Manager (Admin UI)
+
+An Access form acting as a control panel: shows each mod’s enabled state, config keys, version, and last-init timestamp from AAM_tbl_FrameworkConfig. Admins can toggle mods (AAM_Bootstrap_SetModEnabled), edit config values, and re-run an Initialize_ without touching VBA.
+
+## AAM Field Mapper
+
+A metadata registry of every table/field — data type, display name, description, PII flag. The AI Engine uses it for smarter prompts; the Audit Trail uses it for human-readable field names.
+
+## AAM Rate Limiter
+
+Sits in front of the AI and Email engines. Tracks per-user per-day call counts in the config table and enforces configurable limits, preventing runaway loops or budget exhaustion.
+
+## AAM Session Logger
+
+Distinct from the Audit Trail. Logs login/logout times, forms opened, and session duration per user — useful for support diagnostics and compliance reporting.
+
+## AAM Query Profiler
+
+Wraps DAO/ADO execution and logs slow queries (over a configurable threshold) to the error log with SQL text and row count. Invisible in production, invaluable in support.
+
+| **07** | **Coding Standards** — *Rules every mod must follow* |
+| --- | --- |
+
+## File Conventions
+
+- Every mod is delivered as a complete .bas or .cls file — no partial snippets.
+
+- Option Compare Binary and Option Explicit at the top of every module.
+
+- All objects, functions, subs, and constants use the AAM_ prefix.
+
+## Import Order
+
+Import in this sequence to avoid compile errors:
+
+| **#** | **File** | **Reason** |
+| --- | --- | --- |
+| 1 | AAM_Types.bas | Public Type declarations — MUST be first. |
+| 2 | AAM_Crypto.bas | Crypto primitives (AES/HMAC/PBKDF2). Before Vault. |
+| 3 | AAM_Vault.bas | Encryption engine; creates both tables. |
+| 4 | AAM_Bootstrap.bas | Startup orchestrator + config cache. |
+| 5 | AAM_ErrorLogger.bas | Structured error logging. |
+| 6 | AAM_DepDoctor.bas | Environment validation. |
+| 7+ | All remaining mods | In dependency / INIT_ORDER. |
+
+## Every Mod Must Include
+
+- **Sub AAM_Initialize_**<**ModID**>**() — **seeds its required config keys if absent. Called by Bootstrap via Application.Run, not by user code. The ModID must match the registry exactly.
+
+- **Public Function AAM_**<**Mod**>**_IsEnabled() As Boolean — **reads IS_ENABLED from cache; every other public function calls this first and returns gracefully if False.
+
+- **On Error GoTo **< handler >** — **in every public function. Errors are logged to AAM_tbl_ErrorLog via the Error Logger.
+
+## Config Table Access Pattern
+
+- **Read — **AAM_Bootstrap_GetConfig(ModName, Key, Default). Never query AAM_tbl_FrameworkConfig directly after startup; the cache is the source of truth.
+
+- **Write — **AAM_Bootstrap_WriteConfig(ModName, Key, Value, IsEncrypted). Keeps the cache in sync.
+
+- **Seed — **AAM_Bootstrap_UpsertConfig with bForceUpdate = False. Idempotent; inserts only if absent.
+
+- **Secrets — **AAM_StoreSecret / AAM_RetrieveSecret for anything sensitive.
+
+| **08** | **VBA Gotchas ****&**** Production Lessons** — *Hard-won fixes discovered during framework testing* |
+| --- | --- |
+
+Encountered and resolved during testing of Mods #1–#4. Every future mod author should know these Access VBA and ACE behaviours before writing code.
+
+| **Gotcha** | **Root Cause** | **Rule** |
+| --- | --- | --- |
+| Subscript Out of Range in sort loop | VBA does not short-circuit boolean expressions; both sides of And/Or always evaluate. Do While j >= 0 And array(j)… crashes when j = -1. | Never guard an array index with a compound And/Or. Use Do While j >= 0 with an inner If … Exit Do. |
+| User-defined type not defined (on a procedure parameter) | Any Public Type used as a parameter must be declared Public in a standard module, and procedures touching it must be Public too. | Declare shared Types in AAM_Types.bas. Any Sub/Function touching a shared Type must itself be Public. |
+| Error 3315: Field cannot be a zero-length string | DAO text fields default to AllowZeroLength = False; empty config values then abort the write. | Set AllowZeroLength = True on ConfigValue, StackHint and any optional text field at creation. Fixed in Vault 1.3. |
+| Error 3061: Too few parameters. Expected 1 | ACE/Jet date literals in #…# must be mm/dd/yyyy. ISO (yyyy-mm-dd) is treated as a parameter name. On Error Resume Next hides it. | Format date literals as Format(d, “mm/dd/yyyy hh:nn:ss”). Backslash-escaped slashes force literal separators. |
+| Silent write failures on field-name mismatch | If a later mod writes field names the live table doesn’t have, DAO errors are swallowed by On Error Resume Next — rows appear to write but data is missing. | Verify field names with AAM_DebugConfig / AAM_ErrLog_DebugDump before referencing an existing table. Treat the schemas in Section 02 as canonical. (A live instance was found and resolved in Bootstrap 1.3 — see Section 10.) |
+| Access freezes on ORDER BY across a Memo field | An unindexed sort column plus a Memo in the SELECT forces a full scan loading all Memo data. | Never include a Memo in the main SELECT of a sorted query. Fetch Memo by PK (DLookup on ErrorID) after reading the recordset, as the Error Logger does. |
+| FSO overflow on disk-space check | CurrentDb().Name on OneDrive/long paths overflows FSO’s AvailableSpace before a Double cast can protect it. | Use Application.CurrentProject.Path for the folder; capture dFree = CDbl(oDrive.AvailableSpace) into a Double before any arithmetic. Done in Dependency Doctor 1.0. |
+| Stale config table after moving machines | Importing an .accdb carries the old config (stale version, startup count, registry). The cache reflects old state, causing first-run check failures. | On a new machine, DROP both framework tables before first use, then run AAM_Bootstrap_Run. |
+| Silent write failure on AutoNumber-keyed tables (Error 3197) | Opening a Dynaset on a table with an AutoNumber primary key and calling AddNew/Update can fail with Error 3197 (‘data has changed’) or write nothing; On Error Resume Next hides it. First surfaced in the Vault’s config writes. | Open such recordsets with the dbSeeChanges option: OpenRecordset(name, dbOpenDynaset, dbSeeChanges) — literal flags (name, 2, 512). |
+| Boolean WHERE filter returns zero rows that exist | ACE/Jet stores Boolean True as -1. A WHERE BoolField = True clause (or a variant/parameterised comparison) can match nothing even when qualifying rows exist — a false-empty result. Hit on the Vault’s IsEncrypted filtering. | Do not filter Booleans with = True in ACE SQL. Read the column and test with CBool() in VBA, or compare against the stored numeric value. |
+| Duplicate-key errors from rs.EOF existence checks | Testing existence by opening a recordset and checking rs.EOF before AddNew is unreliable and produced duplicate-key errors on the (ModName, ConfigKey) upsert in the Vault. | Use DCount() to test existence, then db.Execute an INSERT or UPDATE. This is the canonical upsert pattern, embodied in AAM_Bootstrap_UpsertConfig. |
+| Two backups of the same DB have identical size but different CRC32 | Access writes to the .accdb on nearly every operation — including the config-table writes the backup process itself performs (LAST_BACKUP, MANIFEST). Two copies taken seconds apart hold the same logical content but different physical bytes. | Expected, not corruption. Verify integrity with AAM_AutoBackup_VerifyBackup (recompute vs manifest), never by comparing two backups’ CRCs to each other. Found while verifying Auto-Backup 1.0. |
+| VBA “ 2” / “ &H100” corrupts a CRC32 accumulator | The integer-divide right-shift sign-extends a negative Long (top bit set), so a table-driven CRC32 using “ &H100” yields wrong digests for ~half its intermediate states. | Use a logical (unsigned) right shift: clear the sign bit, divide, then OR the shifted top bit back in (Rsh1 at bit 30, Rsh8 at bit 23). Embodied in AAM_AutoBackup’s CRC helpers. |
+| Cached config silently reverts to seed defaults after a Bootstrap_Run | AAM_Bootstrap_UpsertConfig called AAM_Bootstrap_RefreshCacheEntry unconditionally — even on a no-op seed (row exists, bForceUpdate=False). Every startup, each mod’s Initialize re-seeds its keys with their defaults; the no-op skipped the table write (correct) but the unconditional refresh still overwrote the in-memory cache with the default. The table kept the real value; GetConfig returned the default. | Refresh the cache only inside the AddNew / Edit branches, never after a no-op upsert. Diagnose a table-vs-cache split with AAM_Bootstrap_ReadRaw (reads the table) vs AAM_Bootstrap_GetConfig (reads the cache). Resolved in Bootstrap 1.5 — see Section 10.4. |
+
+DoCmd.TransferSpreadsheet / DoCmd.OutputTo refuse a SQL string | Both take a saved database object name, not a statement. Passing SQL raises “object not found”, which On Error Resume Next turns into a silently missing file. | Wrap the statement in a temporary QueryDef, export the query by name, and delete it in every exit path — including the error handler — so a failed run leaves no stray query behind. |
+
+| **Historical migration footnote **Databases created before the Vault built the full AAM_tbl_ErrorLog schema needed a one-time AAM_MigrateErrorLog_v1 run to align field names. Fresh installs from Vault 1.3 create the complete schema and need no migration; the note is retained only for anyone upgrading an old .accdb. |
+| --- |
+
+## Short-Circuit Fix — Example
+
+| *’** WRONG — VBA evaluates both sides regardless of j **>**= 0* Do While j >= 0 And aMods(j).InitOrder > tmp.InitOrder aMods(j + 1) = aMods(j): j = j - 1 Loop *’** CORRECT — array touched only after j **>**= 0 is confirmed* Do While j >= 0 If aMods(j).InitOrder <= tmp.InitOrder Then Exit Do aMods(j + 1) = aMods(j): j = j - 1 Loop |
+| --- |
+
+## ACE Date Literal — Example
+
+| *’** WRONG — ISO format causes Error 3061* cutoff = Format(Now() - 90, “yyyy-mm-dd hh:nn:ss”) *’** CORRECT* cutoff = Format(Now() - 90, “mm/dd/yyyy hh:nn:ss”) sql = “DELETE FROM tbl WHERE LogTimestamp < #” & cutoff & “#” |
+| --- |
+
+## Disk-Space / FSO Overflow — Example
+
+| *’** WRONG — overflows on OneDrive/long paths* sDbPath = CurrentDb().Name lFreeMB = CLng(oDrive.FreeSpace / (1024 * 1024)) *’** CORRECT* sDbPath = Application.CurrentProject.Path dFree = CDbl(oDrive.AvailableSpace) lFreeMB = CLng(dFree / 1024 / 1024) |
+| --- |
+
+## AutoNumber Write — dbSeeChanges Example
+
+| *’** WRONG — can raise 3197 / write nothing on AutoNumber PK tables* Set rs = db.OpenRecordset(“AAM_tbl_ErrorLog”, dbOpenDynaset) *’** CORRECT — dbSeeChanges (=512) added* Set rs = db.OpenRecordset(“AAM_tbl_ErrorLog”, dbOpenDynaset, dbSeeChanges) |
+| --- |
+
+## Recordset Options — dbAppendOnly Is Not dbSeeChanges
+
+| *’** WRONG — 8 is dbAppendOnly; the dynaset opens at EOF and the loop never runs* Set rs = db.OpenRecordset(sql, 2, 8) *’** CORRECT — 512 is dbSeeChanges* Set rs = db.OpenRecordset(sql, 2, 512) |
+| --- |
+
+## Boolean Filter — False-Empty Example
+
+| *’** WRONG — may return zero rows even when matches exist* sql = “SELECT * FROM t WHERE IsEncrypted = True” *‘** CORRECT — read the column and test in VBA* Do While Not rs.EOF If CBool(Nz(rs!IsEncrypted, False)) Then’ …handle encrypted row rs.MoveNext Loop |
+| --- |
+
+## Upsert — DCount + db.Execute Example
+
+| *’** WRONG — rs.EOF check is racy; throws duplicate-key errors* *’** CORRECT — count, then INSERT or UPDATE via SQL* If DCount(“*“,”AAM_tbl_FrameworkConfig”, _ “ModName=’” & m & “’ AND ConfigKey=’” & k & “’”) = 0 Then db.Execute “INSERT INTO …”, dbFailOnError Else db.Execute “UPDATE … WHERE …”, dbFailOnError End If |
+| --- |
+
+## Config Cache — No-Op Seed Clobber Example
+
+| *’** WRONG — cache refresh runs even when nothing was written* If rs.EOF Then rs.AddNew … rs.Update ElseIf bForceUpdate Then rs.Edit … rs.Update End If AAM_Bootstrap_RefreshCacheEntry mod, key, value, enc *’** clobbers the cache on a no-op seed* *’** CORRECT — refresh only inside the branches that actually wrote* If rs.EOF Then rs.AddNew … rs.Update AAM_Bootstrap_RefreshCacheEntry mod, key, value, enc ElseIf bForceUpdate Then rs.Edit … rs.Update AAM_Bootstrap_RefreshCacheEntry mod, key, value, enc End If |
+| --- |
+
+## CDO SMTP — Implicit SSL vs Port Example
+
+| *’** WRONG — port 587 with smtpusessl = True never connects* *’** CDO’s smtpusessl flag means IMPLICIT SSL (SMTPS), which is port 465’s protocol. Port 587 expects STARTTLS, which CDO does not negotiate from this flag. Symptom: -2147220973 “transport failed to connect to the server” — the socket is never established, so credentials are never reached and fixing them changes nothing.* .Item(“…/smtpserverport”) = 587 .Item(“…/smtpusessl”) = True *’** CORRECT — implicit SSL on its own port* .Item(“…/smtpserverport”) = 465 .Item(“…/smtpusessl”) = True *’** Diagnostic tell: -2147220973 = never connected (wrong port/blocked). -2147220975 / 0x80040217 = connected, server rejected the exchange (usually auth). The change in error code between the two is how you tell a transport problem from a credential one.* |
+| --- |
+
+| **09** | **Public API Reference** — *The live surface of the built modules (for mod authors)* |
+| --- | --- |
+
+## AAM_Crypto.bas (v1.1)
+
+| **Public member** | **Purpose** |
+| --- | --- |
+| AAM_Crypto_SHA256 / _SHA256Hex | SHA-256 digest via the Windows provider. |
+| AAM_Crypto_HMAC_SHA256 / _HMAC_SHA256Hex | HMAC-SHA256 (RFC 2104). |
+| AAM_Crypto_PBKDF2_SHA256(pass, salt, iters, dkLen) | PBKDF2-HMAC-SHA256 key derivation. |
+| AAM_Crypto_AES256CBC_Encrypt / _Decrypt | AES-256-CBC (PKCS7) with caller-supplied IV. |
+| AAM_Crypto_Seal(key64, plain) / _Open(key64, blob) | Authenticated AES (Encrypt-then-MAC); Open rejects tampering. |
+| AAM_Crypto_RandomBytes(n) | OS CSPRNG bytes. |
+| AAM_Crypto_ToUtf8 / _BytesToHex / _HexToBytes | Encoding helpers. |
+| AAM_Crypto_SelfTest() | Known-answer self-test (11 checks). |
+
+## AAM_Vault.bas (v1.7)
+
+| **Public member** | **Purpose** |
+| --- | --- |
+| AAM_Initialize_Vault() | Ensures tables (ConfigValue=Memo), seeds keys, derives the per-deployment Seal A key. |
+| AAM_Encrypt(plain, [sealTier]) / AAM_Decrypt(cipher) | Authenticated AES-256. Encrypt defaults to Seal A (‘AAM2:’); pass AAM_SEAL_B for ‘AAM3:’. Decrypt reads the tier from the prefix and falls back to legacy XOR for old values. |
+| AAM_StoreSecret(mod, key, plain, [sealTier]) / AAM_RetrieveSecret(mod, key) | Seal-and-write / read-and-open. A Seal B write with no fragment is refused, not written empty. |
+| AAM_Vault_SetFragment(b64) / _ClearFragment() / _HasFragment() | Install, drop and test the RAM-only server fragment for the session. Vault performs no network I/O. |
+| AAM_Vault_SealTierOf(cipher) | Returns AAM_SEAL_A, AAM_SEAL_B, or 0 for legacy/plain values. |
+| AAM_Vault_LastSecretState() | State of the last secret operation: OK / MISSING / LOCKED / ERROR. Distinguishes “not set” from “no fragment”. |
+| AAM_WriteConfig / AAM_ReadConfig | Lower-level config write/read. |
+| AAM_Vault_VerifyLicense(payload) | Verifies the license HMAC ‘│SIG=’ tag (integrity only). |
+| AAM_Vault_MigrateSecrets() | Two idempotent passes: legacy XOR → Seal A, then Seal A → Seal B for target rows. Reports scanned / migrated / resealed / deferred. |
+| AAM_LogError / AAM_DebugConfig | Fallback logger; config-table dump. |
+| AAM_Vault_SelfTest / _LicenseSelfTest / _SealBSelfTest | Immediate-Window verification. |
+
+## AAM_Bootstrap.bas (v1.5)
+
+| **Public member** | **Purpose** |
+| --- | --- |
+| AAM_Bootstrap_Run() | The single entry point (called from AutoExec). Returns True on success. |
+| AAM_Bootstrap_GetConfig(mod, key, default) | Cached read — the post-startup source of truth. |
+| AAM_Bootstrap_ReadRaw(mod, key, default) | Uncached read straight from the table — use to diagnose table-vs-cache splits. |
+| AAM_Bootstrap_WriteConfig / _UpsertConfig | Cache-syncing write / idempotent seed. As of 1.5 the cache is refreshed only when an AddNew/Edit actually runs (no-op seeds no longer clobber it); AutoNumber writes use dbSeeChanges. |
+| AAM_Bootstrap_GetLicensedTier() | Resolved tier (1–4); set only after the license signature verifies. |
+| AAM_Bootstrap_SetModEnabled(modID, bool) | Admin toggle of a registry IS_ENABLED flag. |
+| AAM_Bootstrap_LogStep(mod, func, msg) | Informational step log to AAM_tbl_ErrorLog. |
+| AAM_Bootstrap_IsEnabled / _GetVersion / _IsInitialised | Status helpers. |
+
+## AAM_ErrorLogger.bas (v1.1)
+
+| **Public member** | **Purpose** |
+| --- | --- |
+| AAM_Initialize_ERROR_LOGGER() | Seeds logger keys; confirms the canonical ErrorLog schema. |
+| AAM_ErrLog_Write(mod, func, num, desc, [hint], [sev]) | Primary structured write (JSON into StackTrace Memo). |
+| AAM_ErrLog_Info / _Warning / _Critical | Severity-tagged convenience wrappers. |
+| AAM_ErrLog_GetRecent(n) / _GetRecentBySeverity(n, sev) | Returns AAM_ErrorRecord arrays. |
+| AAM_ErrLog_PurgeOld([days]) / _GetCount() | Retention + count. |
+| AAM_ErrLog_SetMinSeverity / _SetEnabled | Runtime configuration. |
+| AAM_ErrLog_DebugDump([rows]) | Immediate-Window dump (fetches Memo by ErrorID). |
+
+## AAM_DepDoctor.bas (v1.0)
+
+| **Public member** | **Purpose** |
+| --- | --- |
+| AAM_Initialize_DEP_DOCTOR() | Seeds keys; runs the eight checks on startup. |
+| AAM_DepDoctor_RunChecks() | Runs all checks; caches + persists RESULT_. |
+| AAM_DepDoctor_HasFatal() / _GetReport() | Fatal flag; formatted text report. |
+| AAM_DepDoctor_GetResults(aOut()) | Fills an AAM_DepCheckResult array; returns count. |
+| AAM_DepDoctor_CheckNetPath(path) / _CheckBackendLock(path) | Ad-hoc reachability / lock probes. |
+| AAM_DepDoctor_RegisterNetPath(path) / _SetBackendPath(path) | Register paths for routine checks. |
+| AAM_DepDoctor_DebugDump() | Immediate-Window dump of all check results. |
+
+## AAM_AutoBackup.bas (v1.0)
+
+First non-foundation mod (INIT_ORDER 5, Tier 1, depends on DEP_DOCTOR). Stores its CRC32 manifest inside AAM_tbl_FrameworkConfig under AUTO_BACKUP / MANIFEST (a Memo) — it does NOT create a table, so the single-table rule is unaffected. LAST_BACKUP is persisted as a locale-invariant date serial (Str/Val) for scheduling.
+
+| **Public member** | **Purpose** |
+| --- | --- |
+| AAM_Initialize_AUTO_BACKUP() | Seeds keys; runs a scheduled backup if due. Bootstrap-only. |
+| AAM_AutoBackup_RunScheduled() | Runs a backup only if FREQ_HOURS has elapsed since LAST_BACKUP. |
+| AAM_AutoBackup_RunBackup([force]) | Core engine: copy + CRC32 + manifest + retention. force ignores schedule. |
+| AAM_AutoBackup_IsDue() / _PurgeOld() | Due-now flag; apply keep-last-N now (returns count deleted). |
+| AAM_AutoBackup_GetBackupCount() / _GetBackupList(aOut()) | Manifest count; fills a String() of manifest lines. |
+| AAM_AutoBackup_GetLatestBackup() | Full path to the newest backup on disk, or ““. |
+| AAM_AutoBackup_VerifyBackup(path) | Recomputes CRC32 and compares to the manifest entry. |
+| AAM_AutoBackup_GetReport() / _DebugDump() | Formatted summary; Immediate-Window dump. |
+| AAM_AutoBackup_SetSourcePath / _SetBackupFolder / _SetFrequency / _SetKeepLast | Admin setters. |
+
+## AAM_VersionCtrl.bas (v1.0)
+
+Second non-foundation mod (INIT_ORDER 6, Tier 1, depends on DEP_DOCTOR). Fetches a delimited-text changelog from a configurable source and compares the latest published version to the installed one. Stores no secrets and creates no table — all state lives in AAM_tbl_FrameworkConfig under VERSION_CTRL (the cached changelog in the CHANGELOG Memo). Startup is non-blocking: a fetch/parse failure logs a WARNING and the framework continues. Transport is configurable via SOURCE_TYPE: “URL” (late-bound MSXML2.ServerXMLHTTP, HTTP_TIMEOUT_MS timeouts) or “FILE” (late-bound FSO, parent folder pre-probed with AAM_DepDoctor_CheckNetPath). LAST_CHECK is persisted as a locale-invariant date serial (Str/Val) for scheduling. Changelog format is one entry per line, “version|yyyy-mm-dd|notes”, with an optional leading “LATEST=version”; CR/LF/CRLF tolerated, “#” lines ignored.
+
+| **Public member** | **Purpose** |
+| --- | --- |
+| AAM_Initialize_VERSION_CTRL() | Seeds keys; runs a scheduled check if due; optional startup prompt. Bootstrap-only. |
+| AAM_VersionCtrl_RunCheck([force]) | Fetch + parse + cache + stamp result. Returns True only when a changelog was fetched and parsed. force ignores the schedule. |
+| AAM_VersionCtrl_IsDue() | True if FREQ_HOURS has elapsed since LAST_CHECK (or never checked / FREQ_HOURS = 0). |
+| AAM_VersionCtrl_IsUpdateAvailable() | Latest cached version is newer than the installed version. |
+| AAM_VersionCtrl_GetInstalledVersion() / _GetLatestVersion() | Installed (CURRENT_VERSION override, else Bootstrap version) / latest parsed. |
+| AAM_VersionCtrl_GetChangelog() / _GetUpdateNotes() | Cached raw changelog (fetches once if empty) / notes for versions newer than installed. |
+| AAM_VersionCtrl_ShowUpdatePrompt([force]) | MsgBox update prompt; the form hook. Returns True if a prompt was shown. |
+| AAM_VersionCtrl_GetReport() / _DebugDump() | Formatted summary; Immediate-Window dump. |
+| AAM_VersionCtrl_SetSourceType / _SetSourceUrl / _SetSourceFile / _SetFrequency / _SetCurrentVersion / _SetPromptOnStartup | Admin setters. |
+| AAM_VersionCtrl_IsEnabled / _GetVersion / _IsInitialised | Status helpers. |
+
+## AAM_LicenseLock.bas (v1.0)
+
+First Professional-tier mod (INIT_ORDER 7, Tier 2, depends on VAULT). Enforces the licensed tier at every launch via a local check (trusts Bootstrap’s already-verified payload HMAC/tier/expiry), an online HTTP GET to a configurable validation endpoint, and a 72-hour grace period if that endpoint is unreachable. Failure on any path shows a MsgBox and sets Cancel=True on the calling form.
+
+| **Public member** | **Purpose** |
+| --- | --- |
+| AAM_Initialize_LICENSE_LOCK() | Seeds keys. Bootstrap-only. |
+| AAM_LicenseLock_EnforceOnOpen(frm, ByRef Cancel) | Form hook; runs the 3-stage check and blocks on failure. |
+| AAM_LicenseLock_CheckOnline() | HTTP GET to VALIDATION_URL; True only on a verified signed payload. |
+| AAM_LicenseLock_IsWithinGrace() | True if now − LAST_ONLINE ≤ GRACE_HOURS. |
+| AAM_LicenseLock_SetValidationUrl / _SetClientId / _SetGraceHours | Admin setters. |
+| AAM_LicenseLock_IsEnabled / _GetVersion / _IsInitialised | Status helpers. |
+
+## AAM_Gatekeeper.bas (v1.0)
+
+Tier 2, INIT_ORDER 8, depends on LICENSE_LOCK. Username/password login for multi-user deployments. Owns AAM_tbl_Users (documented single-table-rule exception) with PBKDF2-HMAC-SHA256 password hashes via AAM_Vault. Session token is held in memory only, never persisted. Lockout after MAX_FAIL consecutive failures, auto-unlock after LOCKOUT_MINUTES. Default seed account is admin/Admin@AAM1 (ADMIN).
+
+| **Public member** | **Purpose** |
+| --- | --- |
+| AAM_Initialize_GATEKEEPER() | Creates/migrates AAM_tbl_Users; seeds keys; seeds default admin. Bootstrap-only. |
+| AAM_GK_Login(sUsername, sPassword) | Verifies credentials; issues an in-memory session token on success. |
+| AAM_GK_Logout() | Clears the in-memory session. |
+| AAM_GK_CurrentUser() / _CurrentRole() | Session accessors for downstream mods. |
+| AAM_Gatekeeper_IsInitialised() | Soft-optional dependency check used by every mod with an optional auth gate. |
+| AAM_GK_RequireAuth(frm, ByRef Cancel) | Form hook pattern for auth-gated forms. |
+
+## AAM_AuditTrail.bas (v1.0)
+
+Tier 2, INIT_ORDER 9, depends on ERROR_LOGGER. Tamper-evident, append-only log in its own AAM_tbl_AuditLog (documented exception — high-volume, distinct schema). Each row’s SHA-256 HMAC chains to the previous row’s hash for retroactive-tamper detection. Reads Gatekeeper’s session identity at write-time; records “SYSTEM” for anonymous events.
+
+| **Public member** | **Purpose** |
+| --- | --- |
+| AAM_Initialize_AUDIT_TRAIL() | Creates AAM_tbl_AuditLog; seeds keys. Bootstrap-only. |
+| AAM_AuditTrail_Log(sEventType, [sTableName], [sRecordID], [sOldValue], [sNewValue], [sNotes]) | Writes a chained, hashed audit row. |
+| AAM_AuditTrail_VerifyChain() | Walks the hash chain and reports the first break, if any. |
+| AAM_AuditTrail_GetRecent(n) | Returns the last n rows. |
+
+## AAM_AestheticEngine.bas (v1.0)
+
+Tier 2, INIT_ORDER 11, depends on GATEKEEPER. Runtime theming: named colour-and-font palettes applied to all open forms and reports. Three built-in themes (DEFAULT, DARK, LIGHT). Rollback stack holds the last 5 themes. Permission gate via Gatekeeper role, bypassed (fails open) when Gatekeeper isn’t initialised. All state in AAM_tbl_FrameworkConfig — no new table.
+
+| **Public member** | **Purpose** |
+| --- | --- |
+| AAM_Initialize_AESTHETIC_ENG() | Seeds default themes and keys. Bootstrap-only. |
+| AAM_AestheticEngine_ApplyTheme(sThemeName) | Applies a named theme to all open forms/reports; pushes the prior theme onto the rollback stack. |
+| AAM_AestheticEngine_Rollback() | Pops and re-applies the previous theme. |
+| AAM_AestheticEngine_SaveTheme(sName, sPayload) | Stores a custom pipe-delimited theme payload. |
+| AAM_AE_HookForm(frm) | Form hook; applies the active theme on open. |
+
+## AAM_Preferences.bas (v1.0)
+
+Tier 2, INIT_ORDER 12, depends on GATEKEEPER. Per-user preference storage as namespaced key/value pairs — no new table. Resolution order: PREF_ → PREF_DEFAULTS → caller-supplied fallback. Rebuilt once after an earlier version was found to have a namespace bug and inconsistent WriteConfig/UpsertConfig error handling; this is the corrected version.
+
+| **Public member** | **Purpose** |
+| --- | --- |
+| AAM_Initialize_MOD_PREFS() | Seeds keys. Bootstrap-only. |
+| AAM_PREFS_Set / _Get / _Delete | Per-user preference read/write/remove with fallback resolution. |
+| AAM_PREFS_SetDefault / _GetDefault | Admin-managed PREF_DEFAULTS. |
+| AAM_PREFS_ExportUser / _ImportUser | Pipe-delimited backup/restore of one user’s preferences. |
+
+## AAM_Notify.bas (v1.0)
+
+Tier 2, INIT_ORDER 13, depends on GATEKEEPER (soft-optional). In-app notifications in their own AAM_tbl_Notifications (documented exception) with LOW/NORMAL/HIGH/CRITICAL priority levels and dismissed-by + timestamp tracking.
+
+| **Public member** | **Purpose** |
+| --- | --- |
+| AAM_Initialize_NOTIFY_ME() | Creates AAM_tbl_Notifications; seeds keys. Bootstrap-only. |
+| AAM_Notify_Send(sMessage, [sPriority], [sTargetUser]) | Creates a notification. |
+| AAM_Notify_GetPending([sUser]) | Returns undismissed notifications for a user (or all, if Gatekeeper has no session). |
+| AAM_Notify_Dismiss(lNotificationID) | Marks a notification dismissed with user + timestamp. |
+
+## AAM_Heartbeat.bas (v1.0)
+
+First Business-tier mod (INIT_ORDER 14, Tier 3, depends on LICENSE_LOCK). Combines a background health check and a license ping in a single late-bound MSXML2.ServerXMLHTTP call; TLS 1.2 forced via SetOption 2, 2048. Tolerates 72 hours offline before the license is treated as unconfirmed.
+
+| **Public member** | **Purpose** |
+| --- | --- |
+| AAM_Initialize_HEARTBEAT() | Seeds keys. Bootstrap-only. |
+| AAM_Heartbeat_Ping() | HTTP GET; True only on HTTP 200; stamps LAST_PING/LAST_RESULT. |
+| AAM_Heartbeat_IsWithinGrace() | True if now − LAST_PING ≤ the offline tolerance window. |
+| AAM_Heartbeat_GetVersion / _IsEnabled / _IsInitialised | Status helpers. |
+
+## AAM_MaintLock.bas (v1.0)
+
+Tier 3, INIT_ORDER 15, depends on HEARTBEAT (init-order only; no runtime call between them). Application-wide maintenance lock: when active, non-bypass-role users are blocked from opening gated forms and shown a configurable message. Scalar state only in AAM_tbl_FrameworkConfig — no new table. Role-gate and the Enable/Disable calls themselves fail OPEN when Gatekeeper has no auth context, so the lock can never strand every user out with no way to disable it.
+
+| **Public member** | **Purpose** |
+| --- | --- |
+| AAM_Initialize_MAINT_LOCK() | Seeds keys. Bootstrap-only. |
+| AAM_MaintLock_Enable([sMessage]) / _Disable() | Activate/deactivate; require the configured bypass role when Gatekeeper is initialised. |
+| AAM_MaintLock_HookForm(frm, ByRef Cancel) | Form_Open hook; blocks non-bypass users while active. |
+| AAM_MaintLock_GetStatus() | Human-readable active/inactive summary with who/when. |
+
+## AAM_TelemetryWebhook.bas (v1.0)
+
+Tier 3, INIT_ORDER 16, depends on ERROR_LOGGER. Queues usage/error events locally and pushes them to a configurable webhook. State (queue, webhook URL, flush status) is scalar/text in AAM_tbl_FrameworkConfig — no new table. Queue records use Chr(30)/Chr(31) (ASCII record/unit separators) so free-text detail can’t collide with the framing. A failed or unreachable POST is a WARNING, not an ERROR, and leaves the queue intact for the next AAM_Telemetry_Flush call — there is no real-time retry loop.
+
+| **Public member** | **Purpose** |
+| --- | --- |
+| AAM_Initialize_TELEMETRY() | Seeds keys. Bootstrap-only. |
+| AAM_Telemetry_LogEvent(sEventType, sModName, [sDetail]) | Enqueues an event; persists immediately; caps at MAX_QUEUE_SIZE (oldest dropped first). |
+| AAM_Telemetry_Flush() | POSTs the queue as a JSON array; clears it only on a 2xx response. |
+| AAM_Telemetry_GetQueueCount() / _GetStatus() | Pending-event count; human-readable last-attempt summary. |
+| AAM_Telemetry_SetWebhookURL / _ClearQueue | Admin setters. |
+
+## AAM_ValidationEngine.bas (v1.0)
+
+Tier 2, INIT_ORDER 10, depends on AUDIT_TRAIL. Per-field validation rules (REQUIRED, MINLEN/MAXLEN, MIN/MAX, PATTERN) stored as pipe-delimited rule specs in AAM_tbl_FrameworkConfig under ModName=VLD_. No new table.
+
+| **Public member** | **Purpose** |
+| --- | --- |
+| AAM_Initialize_VALIDATION_ENG() | Seeds keys. Bootstrap-only. |
+| AAM_VLD_SetRule / GetRule / DeleteRule / ListRules | Rule storage CRUD, namespaced per form. |
+| AAM_VLD_ValidateValue(vValue, sRuleSpec) | Evaluates one value against a rule spec; returns “” or failure message. |
+| AAM_VLD_ValidateField(sForm, sField, vValue) | Looks up the stored rule and validates. |
+| AAM_VLD_ValidateForm(frm, ByRef Cancel) | Form_BeforeUpdate hook; validates every ruled field on the form. |
+
+## AAM_DuplicateShield.bas (v1.0)
+
+Tier 3, INIT_ORDER 17, depends on VALIDATION_ENG (init-order only — Validation Engine has no uniqueness primitive, so this mod runs its own table-query engine). Detects existing rows matching a configured field-set before save, excluding the record being edited. Rule specs (TABLE, FIELDS, KEYFIELD, MATCH, ACTION, MSG) stored as pipe-delimited specs under ModName=DSH_. No new table.
+
+| **Public member** | **Purpose** |
+| --- | --- |
+| AAM_Initialize_DUPE_SHIELD() | Seeds keys. Bootstrap-only. |
+| AAM_DSH_SetRule / GetRule / DeleteRule / ListRules | Named-check storage CRUD, namespaced per form. |
+| AAM_DSH_CheckDuplicate(sTable, sFieldsCSV, sValuesPSV, [sKeyField], [vExcludeKeyValue], [bNoCase]) | Read-only lookup query; returns the matching key (or True/Null) across the target table. |
+| AAM_DSH_ValidateForm(frm, ByRef Cancel) | Form_BeforeUpdate hook; runs every named check for the form, WARN (override allowed) or BLOCK. |
+
+## AAM_OmniSearch.bas (v1.0)
+
+Tier 3, INIT_ORDER 18, depends on DEP_DOCTOR (init-order only — no runtime call). Global keyword search across registered “targets” (table + field list). Target specs (TABLE, FIELDS, KEYFIELD, DISPLAYFIELD, LABEL) stored as pipe-delimited rows under ModName=OSR_TARGETS in AAM_tbl_FrameworkConfig — no new table. Searches run live per target as a case-insensitive LIKE query, capped per-target and overall via SELECT TOP; results return as Chr(30)-delimited rows (Label/KeyValue/DisplayText), the same delimiter convention used by AAM_TelemetryWebhook.
+
+| **Public member** | **Purpose** |
+| --- | --- |
+| AAM_Initialize_OMNI_SEARCH() | Seeds keys. Bootstrap-only. |
+| AAM_OS_SetTarget / GetTarget / DeleteTarget / ListTargets | Target storage CRUD (global, not per-form). |
+| AAM_OS_Search(sQuery, [sTargetFilter]) | Runs the query against all (or one) registered target; returns Chr(30)/vbCrLf-delimited result rows; returns “” below MIN_QUERY_LEN or with no targets registered. |
+
+## AAM_EmailEngine.bas (v1.2)
+
+Tier 3, INIT_ORDER 19, depends on ERROR_LOGGER. Asynchronous email send queue. Callers enqueue and return immediately; AAM_Email_SendQueued() works the queue and stores a per-item result code and description back onto the item, so one failing message never blocks or loses the others. Queue and all settings live in AAM_tbl_FrameworkConfig under ModName=EMAIL_ENGINE as Chr(30)-delimited records of Chr(31)-delimited fields (same convention as AAM_TelemetryWebhook and AAM_OmniSearch) — no new table. Retry machine: PENDING → FAILED (attempt counter increments, one attempt per pass, never loops or blocks) → DEAD at MAX_RETRY, logged once at the flip and retained for diagnostics but never retried again. SENT items are dropped from the queue immediately. Transport is pluggable via the TRANSPORT key: CDO (late-bound CDO.Message direct SMTP — headless, needs credentials and unblocked outbound SMTP), OUTLOOK (late-bound Outlook.Application via the local profile — no stored credentials, mail lands in Sent Items, ignores SMTP_SERVER / SMTP_USERNAME / SMTP_PASSWORD / FROM_ADDRESS entirely), or AUTO (default — CDO first, falling back to Outlook when CDO is absent (Err 429) or when SMTP_SERVER/FROM_ADDRESS are unconfigured). AUTO deliberately does NOT fall back on ordinary SMTP failures: re-routing a rejected message would send it from a different identity than the caller configured. ResultDesc is prefixed with the transport actually used ([CDO], [OUTLOOK], [AUTO>CDO], [AUTO>OUTLOOK]) so a client’s error log shows what was attempted. Attachments are a semicolon-delimited path list, existence-checked with Dir() at enqueue time (wildcards rejected) but read at SEND time — a file deleted between the two fails that item. Queue records are 11 fields; EE_Fld() reads out-of-range indices as “”, which makes 10-field v1.0 records readable without a migration step.
+
+| **Public member** | **Purpose** |
+| --- | --- |
+| AAM_Initialize_EMAIL_ENGINE() | Seeds keys. Bootstrap-only. |
+| AAM_Email_Enqueue(sTo, sSubject, sBody, [sCC], [bIsHtml], [sAttachments]) | Validates address and attachment paths, appends to the queue, returns immediately. FIFO-drops oldest beyond MAX_QUEUE_SIZE. |
+| AAM_Email_SendQueued() | One send attempt per eligible item; returns the count sent. Settings and secrets resolved once per pass, never per item. Returns 0 without attempting anything, queue and retry counters untouched, when the password is locked and the pass would run through CDO. |
+| AAM_Email_GetQueueCount / GetPendingCount / GetQueueSnapshot | Queue inspection. Bounds-safe; return 0 rather than raising on a malformed record. |
+| AAM_Email_GetStatus() | Last-send status, timestamp, queue and pending counts; notes locked SMTP credentials when the password cannot be opened. |
+| AAM_Email_ClearQueue() | Discards the whole queue including DEAD items. |
+| AAM_Email_SetTransport(sTransport) | “CDO” / “OUTLOOK” / “AUTO”; rejects anything else. |
+| AAM_Email_SetSmtpServer(sServer, [lPort], [bUseSsl]) | CDO transport settings. Default port 465. |
+| AAM_Email_SetCredentials(sUsername, sPassword) | Username at Seal A, password at Seal B. Writes NOTHING and returns False when no license-server fragment is in session. Read back with AAM_RetrieveSecret, never AAM_Bootstrap_GetConfig. |
+| AAM_Email_SetFromAddress(sAddress, [sName]) | CDO envelope From; ignored by the Outlook transport. |
+
+## AAM_ExportMaster.bas (v1.0)
+
+Tier 3, INIT_ORDER 20, depends on ERROR_LOGGER. One export path for the whole application. Every public runner — saved profile, ad-hoc source, or form hook — funnels into a single private core that resolves format, role gate, row cap, folder and filename, then dispatches to one of two engines. Settings live in AAM_tbl_FrameworkConfig under ModName=EXPORT_MASTER; saved profiles live in the EXP_PROFILES sub-namespace, one row per profile, as pipe-delimited KEY=VALUE tokens (SOURCE / SQL / FORMAT / FILENAME / FOLDER / HEADERS / MAXROWS / ROLE) — the same convention as OSR_TARGETS and DSH_<FORM>. No new table. A profile SQL must not contain a literal “|”, the token delimiter; such statements go in a saved query referenced by SOURCE=. DELIMITED engine (CSV, TXT): written directly from a dbOpenSnapshot recordset with RFC-4180 quoting, a configurable delimiter, date fields formatted through DATE_FORMAT (default yyyy-mm-dd hh:nn:ss, so the output does not depend on the client’s locale) and Booleans written as -1/0 to match the framework’s stored convention. Output is UTF-8 with BOM via ADODB.Stream, falling back to FSO Unicode on Err 429, so accented and non-Latin data survives the round trip into Excel. No Import/Export Specification object is required, so nothing has to be recreated on a client machine. DOCMD engine (XLSX, HTML, PDF): Access requires a saved object for TransferSpreadsheet and OutputTo, so the statement is wrapped in a temporary QueryDef (AAM_qryExportTemp) that is dropped on every exit path including the error path. Row caps are injected as SELECT TOP n (after DISTINCT where present) rather than enforced in the read loop, so the cap is applied by the engine. Filenames are sanitised, optionally timestamped (TIMESTAMP_FILES), and uniquified with a numeric suffix rather than overwriting an existing file. The Gatekeeper role gate is soft-optional: REQUIRE_ROLE=“ANY” disables it, and with no auth context at all the gate fails open — the same contract as MAINT_LOCK and NOTIFY_ME. Every run records LAST_STATUS / LAST_FILE / LAST_ROW_COUNT / LAST_EXPORT_ON (locale-invariant Str/Val serial) and, when LOG_TO_AUDIT is on, one AUDIT_TRAIL entry.
+
+| **Public member** | **Purpose** |
+| --- | --- |
+| AAM_Initialize_EXPORT_MASTER() | Seeds keys. Bootstrap-only. |
+| AAM_Export_SetProfile / GetProfile / DeleteProfile / ListProfiles | Profile storage CRUD in the EXP_PROFILES namespace. |
+| AAM_Export_RunProfile(sName, [sFolderOverride]) | Runs a saved profile; returns the full path written, or “” on failure or role denial. |
+| AAM_Export_Run(sSourceOrSql, [sFormat], [sBaseName], [sFolder]) | Ad-hoc export. Accepts a table name, a query name, or a SELECT statement. |
+| AAM_Export_HookForm(frm, [sFormat], [sBaseName]) | Exports the form’s visible recordset, applying Filter and OrderBy only when the form has them switched on. |
+| AAM_Export_GetLastFile() / AAM_Export_GetStatus() | Last-run inspection. |
+| AAM_Export_DebugDump() | Immediate-window dump of settings, profiles and last-run status. |
+
+## AAM_ReportAutomator.bas (v1.1)
+
+Tier 3, INIT_ORDER 21, depends on EMAIL_ENGINE. Scheduling and delivery orchestration only — the mod produces no output itself. A job names an Export Master profile, a schedule and a recipient list; on a due run the resolved file path returned by AAM_Export_RunProfile is passed straight to AAM_Email_Enqueue as an attachment. Own settings sit under ModName=REPORT_AUTO, job definitions under RPT_JOBS, and per-job run state under RPT_STATE, so a run never rewrites the job definition. The Gatekeeper role gate is soft-optional and fails open, so unattended sweeps are never blocked by the absence of an authenticated session. Subject and body accept the macros {JOB} {PROFILE} {DATE} {TIME} {DATETIME} {FILE} {USER}.
+
+| **Public member** | **Purpose** |
+| --- | --- |
+| AAM_Initialize_REPORT_AUTO() | Seeds keys, then runs a due sweep only when RUN_ON_STARTUP is True. Bootstrap-only. |
+| AAM_Report_SetJob(sJobName, sJobSpec) | Creates or edits a job. Rejects a spec with no PROFILE or no TO token; MAX_JOBS applies to new jobs only. |
+| AAM_Report_GetJob / DeleteJob / ListJobs | Job storage CRUD in the RPT_JOBS namespace. DeleteJob also clears the job’s RPT_STATE row. |
+| AAM_Report_SetJobEnabled(sJobName, bEnabled) | Rewrites the ENABLED token in place, leaving all other tokens untouched. |
+| AAM_Report_IsDue(sJobName) | Schedule test: enabled, FREQ_HOURS > 0, elapsed hours met, DAYS weekday filter, HOUR floor. Returns False on any error. |
+| AAM_Report_DryRun(sJobName) | Multi-line preview of the whole resolved job. Touches neither the export engine nor the mail queue. |
+| AAM_Report_RunJob(sJobName, [bForce]) | Runs one job. bForce skips only the schedule test — the enabled and role gates still apply. |
+| AAM_Report_RunDue() | Sweeps every job and runs the due ones; returns the count run. Job names are snapshotted to an array before any run, because a run writes back to the same table. |
+| AAM_Report_GetJobState / ResetJob | Run-state inspection; ResetJob clears state so the job is treated as never run. |
+| AAM_Report_HookForm(frm) | Switchboard/Timer hook. Runs the due sweep; never cancels the form and never raises to the caller. |
+| AAM_Report_GetStatus() / AAM_Report_DebugDump() | Last-run inspection and Immediate-window dump of settings, jobs and per-job state. |
+
+## AAM_AIContext.bas (v1.0)
+
+Tier 4, INIT_ORDER 22, depends on ERROR_LOGGER (repointed from GATEKEEPER — Section 10.11). The first Tier 4 mod, and the input stage for Mod #23. It builds text and nothing else: no provider is called, no request leaves the machine. A named scope selects what the model is allowed to see; everything else about the build — field depth, rule inclusion, row counts, redaction keywords, character budget — is a global setting under ModName=AI_CONTEXT. Scopes live under CTX_SCOPES as pipe-delimited KEY=VALUE tokens (TABLES / EXCLUDE / MAXTABLES / SAMPLES / REL / NOTE / ROLE / ENABLED), field labels under CTX_LABELS as one row per table (FIELD=Label tokens), and redaction lists under CTX_REDACT as one row per table (semicolon-delimited field names) — no new table. Each field line reports type and size, PK and AutoNumber flags, Required, the friendly label if one is mapped, the native ACE ValidationRule and any Validation Engine rule spec registered under VLD_<TABLE>. Redaction is enforced in two places: the field is emitted as its name plus [redacted] so the model knows the column exists, and it is excluded from the sample projection so its values are never read from disk. REDACT_KEYWORDS catches obvious sensitive names (PASSWORD, SSN, TOKEN, …) even when a table has no CTX_REDACT row. System and framework tables are excluded by prefix (EXCLUDE_PREFIX, default MSys;USys;~;AAM_) rather than by an Attributes bitmask, which is not reliable on linked tables; TableDef property reads are wrapped for the same reason. AAM_Ctx_Build assembles header, schema, cached record context and question, then trims to MAX_CHARS with an explicit truncation marker and records LAST_SCOPE / LAST_CHARS / LAST_STATUS (OK, OK_TRUNCATED, FAIL). The schema half is cached per scope for CACHE_MINUTES and invalidated by any scope, label or redaction write.
+
+| **Public member** | **Purpose** |
+| --- | --- |
+| AAM_Initialize_AI_CONTEXT() | Seeds keys and the DEFAULT scope. Bootstrap-only. |
+| AAM_Ctx_SetScope / GetScope / DeleteScope / ListScopes | Scope storage CRUD in the CTX_SCOPES namespace. |
+| AAM_Ctx_SetLabels(sTable, sSpec) / GetLabels | Field-name → friendly-label map for one table (FIELD=Label tokens). |
+| AAM_Ctx_SetRedact(sTable, sFieldList) / GetRedact | Per-table redaction list, semicolon-delimited field names. |
+| AAM_Ctx_BuildTable(sTable, [lSamples]) | One table's context block; lSamples of -1 falls back to SAMPLE_ROWS. |
+| AAM_Ctx_BuildSchema([sScope]) | Schema context for a scope, plus db.Relations lines for the included tables. |
+| AAM_Ctx_BuildRecord(frm, [bIncludeEmpty]) | Bound values of the record on screen, label-mapped and redaction-filtered. |
+| AAM_Ctx_HookForm(frm) | Form_Current hook. Caches the record context; never cancels, never raises. |
+| AAM_Ctx_GetRecordContext() | The cached record block, for Mod #23 to consume. |
+| AAM_Ctx_Build([sScope], [sQuestion]) | The assembled, budgeted prompt context. The mod's primary entry point. |
+| AAM_Ctx_EstimateTokens(sText) | Rough token estimate (~4 characters per token). |
+| AAM_Ctx_ClearCache() | Drops the cached schema block; called automatically by every config write. |
+| AAM_Ctx_GetLast() / AAM_Ctx_GetStatus() | Last built context and last-build status line. |
+| AAM_AICtx_IsEnabled / _IsInitialised / _GetVersion | Status helpers. |
+| AAM_Ctx_DebugDump([sScope]) | Immediate-window dump of settings, scopes, eligible tables and a build preview. |
+
+## AAM_AIEngine.bas (v1.1)
+
+Tier 4, INIT_ORDER 23, depends on AI_CONTEXT. The framework's single outbound AI call point and the last numbered mod. No other module may call a provider directly: routing, key custody, budget and usage accounting all live here, so there is exactly one place to audit when a client asks where their data goes. A provider is a row under ModName=AI_PROVIDERS, ConfigKey=<PROVIDERNAME>, holding pipe-delimited KEY=VALUE tokens: SHAPE (OPENAI, ANTHROPIC or AZURE), URL, MODEL, and the optional MAXTOK, TEMP, TIMEOUT, TOKKEY, APIVER, KEYREQ and ENABLED. The OPENAI shape covers every OpenAI-compatible endpoint, so a local Ollama or LM Studio install is a provider row and nothing more; the seeded LOCAL row exists as a working template with ENABLED=0 and KEYREQ=0. TOKKEY exists because newer OpenAI reasoning models require max_completion_tokens where the chat models take max_tokens — a config change, never a code change. APIVER carries the anthropic-version header for the Anthropic shape and is appended as ?api-version= for Azure. AAM_AI_SetProvider validates SHAPE, URL and MODEL and rejects anything else, so a typo cannot silently install a dead provider.
+
+PROVIDER_CHAIN is a semicolon-delimited ordered list, tried left to right; the first HTTP 2xx carrying a non-empty reply wins and returns immediately. The distinction that makes this failover rather than retry: a provider that is unregistered, disabled, missing its key or locked is skipped without consuming an attempt or being recorded as a failure, whereas a real transport or HTTP error is recorded and the chain advances. From v1.1 the four skip reasons are no longer interchangeable: a locked provider (a key IS stored, but the license-server fragment is absent) sets a distinct outcome, and when the whole chain is locked and nothing was dispatched the run reports LOCKED with a plain-English reason rather than exhausting itself into a misleading FAIL. The daily counter is incremented on first dispatch, not before the loop, so a locked chain costs nothing. API keys are stored only through the Vault (AAM_StoreSecret / AAM_RetrieveSecret, AES-256-CBC + PBKDF2) at Seal B under ModName=AI_ENGINE, ConfigKey=KEY_<PROVIDER>, IsEncrypted=True — never in a provider spec, never on disk in plain text. A copied .accdb therefore carries no usable provider key. AAM_AI_SetKey refuses the write entirely when no fragment is in session, so a caller is never told a key was saved when it was not; AAM_AI_ClearKey stays at Seal A because it writes an empty string, which is not a secret, keeping a key revocable offline. Budget control is deliberately two-sided: MAX_PROMPT_CHARS trims the assembled prompt with an explicit truncation marker before the request is built, so a runaway context cannot become a runaway bill, and MAX_TOKENS (or the per-provider MAXTOK) caps the reply. DAILY_CALL_LIMIT counts calls per calendar day in CALLS_TODAY against CALLS_DATE, resetting automatically on rollover; 0 means unlimited. Run state (LAST_PROVIDER, LAST_STATUS, LAST_CALL_ON, LAST_TOKENS_EST, LAST_ERROR) is written on every call, success or failure, so a support operator can answer "what happened on the last AI call" from the config table alone. Transport is late-bound MSXML2.ServerXMLHTTP with TLS 1.2 forced via SetOption 2, 2048, exactly as Heartbeat and Telemetry do. JSON is built and read by minimal internal helpers — no external parser reference — and the response reader handles the standard escapes including \uXXXX. Not in the built version: streaming, tool/function calling, embeddings, and conversation history. Every call is single-turn.
+
+| **Public member** | **Purpose** |
+| --- | --- |
+| AAM_Initialize_AI_ENGINE() | Seeds settings and the OPENAI / ANTHROPIC / LOCAL provider rows. Bootstrap-only. |
+| AAM_AI_SetProvider(sName, sSpec) / GetProvider / DeleteProvider / ListProviders | Provider CRUD in the AI_PROVIDERS namespace. SetProvider validates SHAPE, URL and MODEL. |
+| AAM_AI_SetKey(sProvider, sApiKey) | Seals a provider key at Seal B under KEY_<PROVIDER>. With no license-server fragment it writes NOTHING and returns False. |
+| AAM_AI_HasKey(sProvider) | True only for a key usable right now. A sealed key with no fragment is not usable. |
+| AAM_AI_KeyState(sProvider) | OK / MISSING / LOCKED / ERROR. Use this in an admin screen so “not configured” and “cannot reach the license server” are never shown as the same thing. |
+| AAM_AI_ClearKey(sProvider) | Revokes a key. Deliberately Seal A — it writes an empty string, so revocation still works offline. |
+| AAM_AI_IsLocked() | True when a provider in the chain holds a key that cannot be opened this session. Cheap enough for Form_Current; derives no key while locked. |
+| AAM_AI_SetChain(sChain) / AAM_AI_GetChain() | The ordered failover chain, semicolon-delimited. |
+| AAM_AI_Ask(sPrompt, [sSystem], [sProvider]) | Sends a prompt down the chain, or to one named provider. Returns the reply, or "" — inspect AAM_AI_GetLastError. |
+| AAM_AI_AskWithContext(sQuestion, [sScope], [sProvider]) | Wraps the question in the Mod #22 context block first. Falls back to the bare question if AI_CONTEXT returns nothing. |
+| AAM_AI_AskFromForm(frm, sQuestion, [sScope]) | Form hook. Captures the current record via AAM_Ctx_HookForm, then asks. Intended for a command button. |
+| AAM_AI_TestProvider(sProvider) | Minimal connectivity round trip against one provider, bypassing the chain. |
+| AAM_AI_GetCallsToday() / AAM_AI_ResetUsage() | Daily usage counter inspection and manual reset. |
+| AAM_AI_GetLast() / AAM_AI_GetLastError() / AAM_AI_GetStatus() | Last reply, last error text, and the one-line status summary. |
+| AAM_AIEng_IsEnabled / _IsInitialised / _GetVersion | Status helpers. |
+| AAM_AI_DebugDump() | Immediate-window dump of settings, fragment state, chain lock state, per-provider key state and last-call state. |
+
+## AAM_Integrate.bas (v1.1)
+
+No tier, no INIT_ORDER, no registry row, no IS_ENABLED gate — and all four of those are deliberate. AAM_Integrate ships in every tier and is the only mod Bootstrap never calls. The reasoning is recorded here because it is the kind of decision a later maintainer will otherwise "correct": registering it would create a gate in front of every form hook in the host application, and a single wrong flag would then disable Maint Lock, Gatekeeper, theming, Preferences, Heartbeat, AI Context, Notify and Audit at once, presenting as an application that has simply stopped enforcing anything. The fan-out targets already self-gate — each returns harmlessly when disabled, unlicensed or uninitialised — so the second gate protects nothing.
+
+The module has three jobs. First, the integration surface: six hooks replace one call per mod per form event, so a host developer wires six lines into a form and never has to know which mods are licensed or present. Every fan-out target runs under its own error trap, and the fail-open contract is absolute — no routine here may raise into a host form event, because a misconfigured framework must never stop a client's form from opening. HookOpen honours Cancel immediately: Maint Lock and Gatekeeper run first and may cancel, and nothing after that point runs, since theming a form that is closing is wasted work and Heartbeat would write into a dying object. Second, the audit pairing: AAM_Audit_FormHook requires the caller to supply both the before and after snapshots, which is why it is rarely wired up correctly; HookBeforeUpdate captures the before-image into a RAM-only cache keyed by form name and HookAfterUpdate pairs, logs and clears it. The cache is read-and-clear because a before-image is valid for exactly one AfterUpdate and a stale one would mislabel the next edit. Third, operations: ApplyTier and Report.
+
+ApplyTier deliberately does not consider dependency order. Bootstrap resolves the chain itself at startup, and a second copy of that logic in a different file is how the two versions drift apart; ApplyTier sets flags, Bootstrap decides sequence. It defaults to bCommit=True, so dry-run first. Report reads outcomes from the step log Bootstrap already writes rather than from a per-mod status key — five mods seed a VERSION key and eighteen do not, so no key can be asked of all of them (Section 10.14). Reading the step log records what genuinely ran, needs no edit to any mod, and therefore cannot drift. A LAST STEP of "(no log)" means Bootstrap never reached that mod at all, which in practice means a compile break (Section 10.13).
+
+| **Public member** | **Purpose** |
+| --- | --- |
+| AAM_Integrate_HookOpen(frm, Cancel) | Form_Open fan-out: Maint Lock, Gatekeeper, Aesthetic, Preferences, Heartbeat. Honours Cancel. |
+| AAM_Integrate_HookCurrent(frm) | Form_Current fan-out: AI Context record cache, Notify badge. Deliberately thin — fires on every record move. |
+| AAM_Integrate_HookBeforeUpdate(frm) | Captures the audit before-image into the RAM cache. Never blocks a save. |
+| AAM_Integrate_HookAfterUpdate(frm, [sRecordIDField]) | Pairs before/after and writes one audit row. Logs with an empty record id rather than dropping the entry. |
+| AAM_Integrate_HookDelete(frm, [sRecordIDField]) | Form_BeforeDelConfirm: logs the record while it is still readable. |
+| AAM_Integrate_HookClose(frm) | Releases the form's cached before-image. |
+| AAM_Integrate_Install() | Runs Bootstrap, verifies the required tables in the HOST database, prints the mod report. Does not create tables — Vault is the canonical author (Section 10.2). |
+| AAM_Integrate_ApplyTier([iTier], [bCommit]) | Sets IS_ENABLED across the registry to match a tier. iTier=-1 reads the licensed tier. Returns the change count, or -1 on error. |
+| AAM_Integrate_Report() | The uniform liveness check: every registered mod with tier, enabled state and last Bootstrap step. |
+| AAM_Integrate_GetVersion() | Status helper. |
+| AAM_Integrate_DebugDump() | Immediate-window dump of host, tier and cache state. **Strip before shipping.** |
+
+## AAM_LicenseGen.bas (VENDOR ONLY - never ship to clients) (v1.0)
+
+| **Public member** | **Purpose** |
+| --- | --- |
+| AAM_LicenseGen_Make(tier, expires, client) | Builds a signed license payload (HMAC ‘│SIG=’ tag). |
+| AAM_LicenseGen_Print(tier, expires, client) | Prints the payload plus the one-line install command. |
+| AAM_LicenseGen_SelfTest() | Confirms output matches the Vault-accepted vector (pepper matches). |
+
+| **10** | **Integrity Issues — Status** — *Found while reconciling this guide against the code; resolution status below* |
+| --- | --- |
+
+These were concrete defects/risks found in the codebase during the v1.4 reconciliation (carried forward into v1.5). Items 10.1 and 10.2 were fixed in Bootstrap 1.3 and re-verified through a full AAM_Bootstrap_Run; they are retained here as a record. 10.3 lists documentation drift corrected in this guide. 10.4 (new in guide v1.8) records the Bootstrap 1.5 cache-clobber fix found while verifying VERSION_CTRL; 10.5 parks two Auto-Backup scheduling items the same work revealed; 10.6 (new in v1.12) records the Validation Engine build-order gap found while reconciling Mods #7–#16; 10.9 (new in v1.16) records the Export Master registry dependency repoint; 10.10 (new in v1.17) records the scheduling rule adopted by Report Automator; 10.11 (new in v1.18) records the tier-gate and dependency-repoint sequence for the first Tier 4 mod; 10.12 (new in v1.19) records the locale-independent JSON numeric rule found while verifying the AI Engine; 10.13 and 10.14 (new in v1.20) record the Report Automator compile defect and the liveness-probe rule, both found while building AAM_Integrate; 10.15 (new in v1.21) records the migration no-op defect; 10.16 (new in v1.23) records the unavailable-versus-unconfigured rule adopted while wiring the AI Engine to Seal B.
+
+## 10.1 Bootstrap logging wrote non-existent field names — RESOLVED in 1.3
+
+**Status: fixed and re-verified. **AAM_Bootstrap_LogStep and AAM_Bootstrap_RawErrorLog wrote rs!ErrNumber and rs!ErrDescription, but the live table (created by Vault) has ErrorNumber and ErrorDescription. Both run under On Error Resume Next, so the two assignments failed silently and step-log rows landed with a blank error number and message. Both routines now write the canonical names; a full startup confirms every Bootstrap_Init row carries its message text (e.g. ‘SKIP tier=2 > licensed=1’, ‘completed OK’).
+
+| **Fix applied (two routines in AAM_Bootstrap.bas)** *’** Before (fields did not exist on the live table):* rs!ErrNumber = … rs!ErrDescription = … *’** After — canonical Vault field names:* rs!ErrorNumber = … rs!ErrorDescription = … |
+| --- |
+
+## 10.2 Bootstrap.EnsureErrorTable declared a divergent schema — RESOLVED in 1.3
+
+**Status: realigned. **AAM_Bootstrap_EnsureErrorTable previously would have created the table with ErrorTime / ErrNumber / ErrDescription and no StackHint — different from Vault’s canonical schema. It was dormant because Vault (INIT_ORDER 1) always creates the table first, but the risk was latent: if the table were ever rebuilt by Bootstrap, every canonical writer (Vault, Error Logger) would fail. The routine’s field list is now byte-for-byte identical to Vault’s (ErrorID, LogTimestamp, ModName, FunctionName, ErrorNumber, ErrorDescription, StackHint, StackTrace, UserName), so either author produces the same table.
+
+## 10.3 Documentation drift corrected in this version
+
+- ConfigID (AutoNumber PK) on AAM_tbl_FrameworkConfig was undocumented — now in Section 02.
+
+- ErrorTime was listed as a real ErrorLog field through v1.2 — it is not; the canonical timestamp is LogTimestamp.
+
+- The diagnostic helper named AAM_ShowErrorLogFields in v1.3 does not exist — use AAM_DebugConfig / AAM_ErrLog_DebugDump.
+
+- The Startup Sequence table disagreed with the seeded INIT_ORDER for steps 5–8 — now aligned to the registry.
+
+- Canonical ModIDs and AAM_Initialize_ targets were undocumented — now in the Build Order (Section 04).
+
+## 10.4 Bootstrap cache clobbered persisted config on no-op seeds — RESOLVED in 1.5
+
+**Status: fixed and re-verified. **AAM_Bootstrap_UpsertConfig called AAM_Bootstrap_RefreshCacheEntry unconditionally, after the If/ElseIf write block. On a no-op upsert — the row already exists and bForceUpdate is False, which is exactly what every mod’s Initialize does when it re-seeds its keys at startup — no table write occurred, yet the cache was still overwritten with the default value the seed had tried to write. The table kept the real value (confirmed with AAM_Bootstrap_ReadRaw); every AAM_Bootstrap_GetConfig read returned the seed default. Symptoms: VERSION_CTRL’s configured SOURCE_TYPE / SOURCE_FILE / CURRENT_VERSION reverted to defaults after each AAM_Bootstrap_Run, and Auto-Backup’s LAST_BACKUP read blank from the cache so a backup ran on every startup. Fix: the RefreshCacheEntry call now lives inside each of the AddNew and Edit branches, so a no-op never touches the cache. dbSeeChanges (512) was also added to the AutoNumber-keyed writers (UpsertConfig, LogStep, RawErrorLog) to match the Vault standard (Section 08). Re-verified: every VERSION_CTRL key survives a full AAM_Bootstrap_Run, and LAST_BACKUP now matches in both table and cache.
+
+| **Fix applied (AAM_Bootstrap_UpsertConfig)** *’** Before — refresh ran after the block, even on a no-op:* … End If AAM_Bootstrap_RefreshCacheEntry mod, key, value, enc *’** After — refresh moved inside each write branch:* If rs.EOF Then … rs.Update AAM_Bootstrap_RefreshCacheEntry mod, key, value, enc ElseIf bForceUpdate Then … rs.Update AAM_Bootstrap_RefreshCacheEntry mod, key, value, enc End If |
+| --- |
+
+## 10.5 Auto-Backup scheduling — two items PARKED (found while verifying VERSION_CTRL / Bootstrap 1.5)
+
+**Status: open; parked for a dedicated Auto-Backup session. **The Bootstrap 1.5 cache fix corrected Auto-Backup’s data persistence (LAST_BACKUP now holds in both the table and the cache), but two Auto-Backup-internal issues remain. Neither affects VERSION_CTRL or the Bootstrap fix:
+
+- **AAM_AutoBackup_IsDue returns due on a recent backup.** With a valid, recent LAST_BACKUP serial present in both table and cache, IsDue still returned True. The scheduling arithmetic / guard order needs review end-to-end.
+
+- **FREQ_HOURS seed not present in config.** AUTO_BACKUP / FREQ_HOURS reads as missing (AAM_Bootstrap_GetConfig falls back to the caller’s default), even though runtime-written keys such as LAST_BACKUP persist. The force=False seed for keys never also written by a setter is not landing as expected; to be investigated against Auto-Backup’s Initialize and the seed path.
+
+Both are to be diagnosed by reading AAM_AutoBackup end-to-end in its own session, per the one-mod-per-session discipline.
+
+## 10.6 Validation Engine skipped in the build order — RESOLVED
+
+**Status: fixed and re-verified.** VALIDATION_ENG (INIT_ORDER 10) was seeded in the registry between AUDIT_TRAIL (9) and AESTHETIC_ENG (11), but no AAM_ValidationEngine.bas existed for several sessions — an earlier session had built Mod-Preferences into the #10 build slot by mistake; that error was caught and Mod-Preferences was rebuilt into its correct INIT_ORDER 12 slot (Section 09), but Validation Engine itself went unbuilt until this reconciliation. AAM_ValidationEngine.bas v1.0 is now built and production-verified, which in turn unblocked DUPE_SHIELD (#17), also now built and production-verified.
+
+## 10.7 Superseded external protocol document
+
+**Status: standing note.** A recurring pasted “AccessAdvancedMods Developer Protocol” document periodically re-enters sessions and conflicts with this guide on three points: (1) it specifies Base64+XOR encryption — forbidden; AAM_Vault uses AES-256-CBC + PBKDF2 exclusively (Section 08, Vault Encryption). (2) it specifies a generic Sub Initialize_Mod() — every mod uses AAM_Initialize_, gated by Bootstrap’s REGISTRY namespace, never self-gated. (3) it treats any table beyond AAM_tbl_FrameworkConfig as a violation of the single-table rule — AAM_tbl_Users, AAM_tbl_AuditLog, and AAM_tbl_Notifications are documented, permitted exceptions (Section 02, “Permitted Exceptions to the Single-Table Rule”). This section formally supersedes the pasted protocol on these three points; its remaining clauses (complete file blocks, AAM_ prefix, Option Compare Binary, late-binding, On Error GoTo logging, deployment checklist) already match real convention and require no action.
+
+## 10.8 SMTP credentials travel with the database — standing deployment note
+
+**Status: REVISED in EMAIL_ENGINE 1.2 — largely resolved for the password.** The original note read: SMTP_USERNAME and SMTP_PASSWORD are stored encrypted under the active Vault key, so they travel with any copy of the .accdb, including unattended AutoBackup output, and OUTLOOK transport was therefore recommended as the client default because it stores no credentials at all. Under Seal B that argument no longer holds for the password: SMTP_PASSWORD is sealed to a license-server fragment that exists only in RAM during an activated session, so a copied database yields nothing usable. Two residual exposures remain and are unchanged. The username is still Seal A and still travels with the file — it is not a secret on its own, but it does disclose the sending identity. And the ability to send at all still travels with the file for anyone who can activate: Seal B protects the credential against file theft, not against a legitimate installation being misused. CDO remains the transport for headless deployments and should still use a dedicated, revocable sending account. **Standing and unchanged: regenerating KDF_SALT (as happens when the config table is cleared) renders every previously stored secret undecryptable — credentials must be re-entered, not recovered. Under Seal B the same is true of a changed client_id or a rotated server master secret.**
+
+## 10.9 Export Master registry dependency repointed GATEKEEPER → ERROR_LOGGER
+
+**Status: resolved, change persisted.** EXPORT_MASTER was seeded with DEPENDS_ON=GATEKEEPER. Bootstrap resolves CanRun in INIT_ORDER, and a mod whose dependency did not itself run is skipped — so with Gatekeeper disabled (its default), AAM_Initialize_EXPORT_MASTER was never called, m_IsEnabled stayed False, and every public runner exited early while AAM_Export_DebugDump reported Enabled=False. Enabling Gatekeeper would have pulled LICENSE_LOCK in behind it for a mod that does not need either at runtime: Export Master’s only use of Gatekeeper is the soft-optional role gate, which fails open with no auth context. The dependency was therefore repointed with AAM_Bootstrap_WriteConfig “REGISTRY”, “EXPORT_MASTER_DEPENDS_ON”, “ERROR_LOGGER”, False. Note that AAM_Bootstrap_RegisterMod / SeedReg cannot make this change — they call UpsertConfig without bForceUpdate, which is insert-only, so an existing registry row is left untouched; a deliberate WriteConfig is required. **General rule: a mod that silently fails to initialise is a Bootstrap gate, not a bug in the mod.** Check the tier gate (TIER_REQUIRED vs the licensed tier) and the dependency chain before debugging the module itself.
+
+## 10.10 Scheduling rule: stamp the attempt before doing the work
+
+**Status: standing rule, adopted in REPORT_AUTO v1.0.** A scheduler that writes its LAST_RUN marker only on success will re-fire a failing job on every sweep, because the job never stops looking due. Report Automator therefore writes LAST_RUN to RPT_STATE immediately before calling AAM_Export_RunProfile, with LAST_RESULT=RUNNING, and overwrites LAST_RESULT with OK, FAIL_EXPORT or FAIL_ENQUEUE once the outcome is known. The consequence is deliberate: a job that fails waits out its full FREQ_HOURS interval before trying again, and a crash mid-run leaves the marker set rather than leaving the job free to spin. Retry is a scheduling decision, never an implicit side effect of failure. The same reasoning removes the “magic value” pattern from the frequency field: FREQ_HOURS ≤ 0 means manual-only, and firing at startup is governed solely by the explicit RUN_ON_STARTUP key, which defaults to False. This rule is the one to apply when the two Auto-Backup scheduling items parked in Section 10.5 are picked up — the IsDue over-firing symptom recorded there is the same class of defect.
+
+## 10.11 Bringing the first Tier 4 mod online — tier gate then dependency repoint
+
+**Status: resolved, change persisted.** AI_CONTEXT initialised silently as a no-op on first import: AAM_AICtx_IsInitialised and AAM_AICtx_IsEnabled both returned False and AAM_Ctx_Build returned an empty string, while AAM_Ctx_DebugDump printed a full settings list — those were the module's own code defaults, not stored values, because AAM_Initialize_AI_CONTEXT had never run and no key had been seeded. Two gates were involved and they must be cleared in order. First the tier: the registry seeds AI_CONTEXT_TIER_REQUIRED=4 and the deployment was licensed to Tier 3, so Bootstrap skipped the mod outright. AAM_Bootstrap_GetLicensedTier is the one-line diagnostic. The fix is a Tier 4 payload minted with AAM_LicenseGen_Make(4, expiry, client) and installed with AAM_StoreSecret "LICENSE", "PAYLOAD", <payload>, followed by a full Access close and reopen — the tier is resolved once per session and Compact/Repair does not clear module-level state. Second the dependency: AI_CONTEXT was seeded with DEPENDS_ON=GATEKEEPER, which is disabled by default, and the mod's only use of Gatekeeper is the soft-optional role gate that fails open with no auth context. The dependency was therefore repointed exactly as Export Master's was (Section 10.9): AAM_Bootstrap_WriteConfig "REGISTRY", "AI_CONTEXT_DEPENDS_ON", "ERROR_LOGGER", False. Note the ordering trap that cost a diagnostic round here: registry writes issued before AAM_Bootstrap_Run silently no-op, so the repoint and the AAM_Bootstrap_SetModEnabled call must both come after Bootstrap has run in that session, and the result is only visible after a restart. **General rule, restated for Tier 4: check the tier gate first, the dependency chain second, and the module last.** A related diagnostic lesson from the same verification: an empty build with a healthy DebugDump means the mod never initialised, whereas a build that returns structure with missing labels or unredacted fields means the mod is running and the CTX_LABELS / CTX_REDACT keys simply do not match the real field names — both are configuration, neither is a defect.
+
+## 10.12 Numeric literals in JSON must be locale-independent and JSON-legal
+
+**Status: standing rule, adopted in AI_ENGINE v1.0.** The first live provider call returned HTTP 400 with "could not parse the JSON body of your request" — a message that points at the HTTP library and is therefore easy to chase in the wrong direction. The cause was one character. VBA's Str() is the correct locale-invariant choice for serialising a number, and the framework already mandates it over CStr() for exactly that reason, but Str(0.2) returns ".2": leading zero dropped. JSON does not permit a bare leading decimal point, so {"temperature":.2} is malformed and the whole request is rejected before the provider ever looks at the prompt. Note that the same value printed cleanly in AAM_AI_DebugDump as ".2" without looking obviously wrong, which is why the dump did not catch it. **The rule: Str() alone is not sufficient for JSON. Any numeric literal written into a JSON body must go through a helper that normalises a comma decimal separator to a period, restores a dropped leading zero on both positive and negative values, and appends a trailing zero to a bare trailing point.** In AI_ENGINE this is AE_NumStr, and every JSON numeric passes through it. Integers are safe under CStr, but any mod that later serialises a Double, Currency or Single into JSON must use the same helper pattern rather than re-deriving it. A related diagnostic lesson: when a provider returns a parse error, read your own emitted body before touching transport, headers or credentials — AAM_AI_HasKey confirming True while the call still fails is the signal that the fault is in the payload, not the key.
+
+## 10.13 A compile error anywhere presents as mods silently not existing — RESOLVED in REPORT_AUTO 1.1
+
+**Status: defect fixed; diagnostic rule adopted.** AAM_Report_DeleteJob called AAM_Bootstrap_RefreshCacheEntry with three of its four required arguments — bEncrypted was omitted on both the RPT_JOBS and RPT_STATE lines. That is a compile-time error, not a runtime one, so the entire VBA project failed to compile. AAM_Bootstrap_CallInitialize dispatches through Application.Run, which cannot resolve a procedure in a project that does not compile, and it treats the resulting error 2517 as a non-fatal warning by design — correct for a modular framework where a client legitimately does not own every mod. The combined effect: mods #1–#6 ran normally (Bootstrap calls them before the dispatcher), while every mod from INIT_ORDER 7 upward appeared to not exist, with no error surfaced in the Immediate Window. **The rule: when mods above #6 appear absent, run Debug > Compile before investigating gates, tiers or dependency chains. A compile break anywhere in the project disables dispatch to all of them.** Two secondary lessons. First, AAM_tbl_ErrorLog held the explanation from the first failed run — every skip reason and every "not found" warning is written there by AAM_Bootstrap_LogStep, and several diagnostic rounds were spent inferring what the table already stated outright; read the log before theorising. Second, AAM_Report_DeleteJob had been signed off as production-verified but cannot ever have been executed, since the first call would have failed to compile — a verification session that exercises the happy path only can leave delete and reset paths untested, and those paths deserve explicit coverage.
+
+## 10.14 VERSION is not a liveness probe — use AAM_Integrate_Report
+
+**Status: standing rule, adopted in AAM_Integrate 1.1.** Five mods seed a VERSION key during initialisation and eighteen do not; Email Engine, AI Engine and AI Context, for example, seed operational keys (LAST_SEND_STATUS, LAST_STATUS, MAX_CHARS) but never a version. Probing AAM_Bootstrap_GetConfig(<MODID>, "VERSION") therefore returns the supplied default for most of the framework whether or not the mod is live, and reads as a failure when nothing is wrong. Two further traps compound it: AAM_Bootstrap_GetConfig reads only the in-memory cache and returns the default for everything if called before AAM_Bootstrap_Run in a fresh session; and Bootstrap's step-log rows are written with Now(), which resolves to whole seconds, so "Calling <proc>" and "<proc> completed OK" routinely share a timestamp and TOP 1 ... ORDER BY LogTimestamp DESC returns either one at random — the tie must be broken on ErrorID, the AutoNumber primary key. **The rule: AAM_Integrate_Report is the supported liveness check for the framework. Do not invent per-mod probes, and do not treat an absent VERSION key as evidence of anything.**
+
+## 10.15 dbAppendOnly mislabelled as dbSeeChanges made every migration a silent no-op — RESOLVED in VAULT 1.7
+
+**Status: defect fixed; diagnostic rule adopted.** AAM_Vault_MigrateSecrets opened its recordset with the literal option 8 under a comment reading “8 = dbSeeChanges”. The DAO constant 8 is dbAppendOnly, not dbSeeChanges (512). An append-only dynaset is positioned at EOF with no existing rows visible, so the migration loop never executed a single iteration. The routine completed without error and reported scanned=0 on a database holding six encrypted rows. The defect dates from v1.4, which means the legacy XOR to AES migration this framework has advertised since then has never actually migrated anything — it merely reported success. It was found only because the v1.7 seal-tier work added a second migration pass and the zero count was checked against DCount rather than trusted. **Two rules follow. First, a migration or sweep that reports zero work is a claim to be verified, not a result to be accepted: cross-check the count against DCount on the same predicate before recording the run as successful. Second, write DAO option constants as named values or as documented literals verified against the DAO enumeration — dbDenyWrite=1, dbAppendOnly=8, dbInconsistent=16, dbConsistent=32, dbForwardOnly=256, dbSeeChanges=512 — since a wrong literal here fails silently rather than raising.** The AddNew path in AAM_WriteConfig also passes 8; there it is harmless, because that recordset is only ever appended to, but the literal is unintentional and is noted for correction.
+
+## 10.16 A degraded feature must not report itself as a misconfigured one
+
+**Status: standing rule, adopted in AI_ENGINE v1.1.** The AI Engine's failover chain skipped any provider whose key came back empty. Once provider keys moved to Seal B, a license-server outage produced exactly the same empty read as a provider that had never been configured, so the chain exhausted itself and reported “No API key stored for ANTHROPIC” — pointing an administrator at configuration when the real fault was connectivity, and doing so against a provider whose key was present and correct. The Vault already distinguished the two states through AAM_Vault_LastSecretState (LOCKED versus MISSING); the consumer was discarding it. **The rule: any consumer of a Seal B secret must carry the Vault state alongside the value and must surface unavailable and unconfigured as different outcomes. A consumer that collapses them will send the operator to the wrong system.** Three corollaries were adopted with it, and apply to every future Seal B consumer. First, resolve the secret where the decision is made — key resolution moved out of AE_Send into the chain loop, because only the loop can tell a locked provider from a failed one. Second, charge nothing for work not done: the daily-call counter moved to first dispatch, so a fully locked chain consumes no allowance, and by the same principle a locked pass must not advance a retry counter (Email Engine v1.2 already applies this to its queue). Third, rate-limit recovery attempts — one silent fragment refresh per cooldown window, not one per call, because an outage that makes every call wait on a network round trip is experienced as a broken feature rather than a degraded one. Verification note: AAM_Vault_SealTierOf must be checked against the raw ConfigValue via DLookup, never against AAM_ReadConfig, which decrypts and therefore always returns 0 — the first attempt at this test passed against a key still sitting at Seal A and appeared to disprove the locked path.
+
+*End of Document*
+
+Confidential — Internal Use Only Page
